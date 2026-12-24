@@ -1,0 +1,1 @@
+# nfc-staff-id-registry
