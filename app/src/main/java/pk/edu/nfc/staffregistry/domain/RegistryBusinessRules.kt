@@ -107,6 +107,7 @@ object RegistryBusinessRules {
         blockedConflicts: List<BlockedConflictEntity>
     ): List<UnrevokedAdminAlert> {
         val alerts = mutableListOf<UnrevokedAdminAlert>()
+        val masterById = staffMaster.associateBy { it.personalNo }
         val histById = historicalIds.associateBy { it.personalNo }
         val conflictById = blockedConflicts.associateBy { it.id }
         val seenIds = mutableSetOf<Int>()
@@ -133,9 +134,9 @@ object RegistryBusinessRules {
             }
         }
 
-        // 2. Former owners in historical ledger / conflicts who still hold Admin (e.g. ID 18 Ammar Rafiq on CKPG)
+        // 2. Former owners in historical ledger / conflicts NOT in staff_master (e.g. ID 18 Ammar Rafiq on CKPG)
         historicalIds.forEach { h ->
-            if (h.personalNo in seenIds) return@forEach
+            if (h.personalNo in seenIds || h.personalNo in masterById) return@forEach
             val role = h.adminRole.takeIf { it.isNotBlank() && it != "User" } ?: return@forEach
             val isDeparted = RegistryConstants.isDepartedEmploymentStatus(h.employmentStatus)
             val conflictResolved = conflictById[h.personalNo]?.isResolved == true
