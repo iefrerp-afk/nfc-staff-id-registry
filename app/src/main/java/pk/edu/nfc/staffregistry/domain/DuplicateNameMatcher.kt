@@ -1,5 +1,6 @@
 package pk.edu.nfc.staffregistry.domain
 
+import pk.edu.nfc.staffregistry.data.RegistryConstants
 import pk.edu.nfc.staffregistry.data.local.HistoricalIdEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 import kotlin.math.min
