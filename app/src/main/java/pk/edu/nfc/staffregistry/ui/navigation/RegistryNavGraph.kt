@@ -50,6 +50,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import pk.edu.nfc.staffregistry.data.RegistryConstants
 import pk.edu.nfc.staffregistry.ui.screens.AlertsToolsScreen
 import pk.edu.nfc.staffregistry.ui.screens.DashboardScreen
 import pk.edu.nfc.staffregistry.ui.screens.EnrollScreen
@@ -66,10 +67,10 @@ enum class BottomNavTab(
     val unselectedIcon: ImageVector
 ) {
     DASHBOARD("dashboard", "Dashboard", "NFC Staff ID Registry", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
-    STAFF("staff", "Staff", "Active Staff Master", Icons.Filled.Badge, Icons.Outlined.Badge),
+    STAFF("staff", "Staff", "Staff Master & Offboarding", Icons.Filled.Badge, Icons.Outlined.Badge),
     ALL_IDS("all_ids", "All IDs", "Complete 451 Ledger", Icons.Filled.History, Icons.Outlined.History),
     ENROLL("enroll", "Enroll", "Enroll & ID Lookup", Icons.Filled.PersonAdd, Icons.Outlined.PersonAdd),
-    ALERTS("alerts", "Alerts", "Alerts & Tools", Icons.Filled.NotificationsActive, Icons.Outlined.NotificationsActive)
+    ALERTS("alerts", "Alerts", "Alerts, Offboarding & Tools", Icons.Filled.NotificationsActive, Icons.Outlined.NotificationsActive)
 }
 
 private const val ROUTE_STAFF_DETAIL = "staff_detail/{personalNo}"
@@ -88,6 +89,8 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
     val newEnrollments by vm.newEnrollments.collectAsStateWithLifecycle()
     val blockedConflicts by vm.blockedConflicts.collectAsStateWithLifecycle()
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
+    val seedVersion by vm.seedVersion.collectAsStateWithLifecycle()
+    val staffEmpFilter by vm.staffEmploymentFilter.collectAsStateWithLifecycle()
     val staffDeptFilter by vm.staffDepartmentFilter.collectAsStateWithLifecycle()
     val staffChipFilter by vm.staffFilterChip.collectAsStateWithLifecycle()
     val enrollSubTab by vm.enrollSubTab.collectAsStateWithLifecycle()
@@ -129,7 +132,7 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator()
                 Text(
-                    text = "Loading Campus Staff Registry...",
+                    text = "Upgrading & Loading Staff Registry v2.2...",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(top = 12.dp)
                 )
@@ -228,18 +231,24 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                         vm.setAlertsSubTab(0)
                         navigateToTab(BottomNavTab.ALERTS)
                     },
-                    onOpenHistoricalLedger = { navigateToTab(BottomNavTab.ALL_IDS) },
-                    onOpenStaffAll = {
+                    onOpenOffboarding = {
+                        vm.setAlertsSubTab(2)
+                        navigateToTab(BottomNavTab.ALERTS)
+                    },
+                    onOpenStaffActive = {
+                        vm.setStaffEmploymentFilter(RegistryConstants.EMP_ACTIVE)
                         vm.setStaffDepartmentFilter("All Departments")
                         vm.setStaffFilterChip("All")
                         navigateToTab(BottomNavTab.STAFF)
                     },
                     onOpenStaffSynced = {
+                        vm.setStaffEmploymentFilter(RegistryConstants.EMP_ACTIVE)
                         vm.setStaffDepartmentFilter("All Departments")
                         vm.setStaffFilterChip("Synced All 3")
                         navigateToTab(BottomNavTab.STAFF)
                     },
-                    onDepartmentClick = { dept ->
+                    onDepartmentClick = { dept, includeLeft ->
+                        vm.setStaffEmploymentFilter(if (includeLeft) "ALL" else RegistryConstants.EMP_ACTIVE)
                         vm.setStaffDepartmentFilter(dept)
                         vm.setStaffFilterChip("All")
                         navigateToTab(BottomNavTab.STAFF)
@@ -251,8 +260,10 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                 StaffListScreen(
                     staffList = staffMaster,
                     historicalIds = historicalIds,
+                    selectedEmploymentFilter = staffEmpFilter,
                     selectedDepartment = staffDeptFilter,
                     selectedFilterChip = staffChipFilter,
+                    onEmploymentFilterChange = { vm.setStaffEmploymentFilter(it) },
                     onDepartmentChange = { vm.setStaffDepartmentFilter(it) },
                     onFilterChipChange = { vm.setStaffFilterChip(it) },
                     onStaffClick = { pno -> navController.navigate("staff_detail/$pno") }
@@ -280,6 +291,10 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                         relatedConflicts = related,
                         onBack = { navController.popBackStack() },
                         onSaveStaff = { updated, clearSpecial -> vm.updateStaff(updated, clearSpecial) },
+                        onOffboardStaff = { id, status, exitDate -> vm.offboardStaff(id, status, exitDate) },
+                        onUpdateOffboardingChecklist = { id, af4c, ckpg, jym, revoked ->
+                            vm.updateOffboardingChecklist(id, af4c, ckpg, jym, revoked)
+                        },
                         onToggleMachine = { id, code, enrolled -> vm.toggleStaffMachine(id, code, enrolled) },
                         onOpenInHistorical = { id ->
                             vm.setFocusedHistoricalId(id)
@@ -299,6 +314,7 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                     historicalIds = historicalIds,
                     staffMaster = staffMaster,
                     blockedConflicts = blockedConflicts,
+                    nextAvailableId = kpis.nextNewId,
                     focusedId = focusedHistoricalId,
                     onClearFocusedId = { vm.setFocusedHistoricalId(null) },
                     onOpenInStaffMaster = { pno -> navController.navigate("staff_detail/$pno") }
@@ -334,8 +350,9 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                     onSubTabChange = { vm.setAlertsSubTab(it) },
                     conflicts = blockedConflicts,
                     staffMaster = staffMaster,
-                    historicalCount = historicalIds.size,
+                    historicalIds = historicalIds,
                     filledNewHiresCount = kpis.filledNewHiresCount,
+                    seedVersion = seedVersion,
                     themeMode = themeMode,
                     pendingBackupPreview = pendingBackupPreview,
                     pendingStaffImportPreview = pendingStaffImportPreview,
@@ -349,7 +366,11 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                             navigateToTab(BottomNavTab.ALL_IDS)
                         }
                     },
+                    onOpenStaffDetail = { pno -> navController.navigate("staff_detail/$pno") },
                     onToggleStaffMachine = { id, code, enrolled -> vm.toggleStaffMachine(id, code, enrolled) },
+                    onUpdateOffboardingChecklist = { id, af4c, ckpg, jym, revoked ->
+                        vm.updateOffboardingChecklist(id, af4c, ckpg, jym, revoked)
+                    },
                     onExportJsonBackup = { vm.exportFullJsonBackup(it) },
                     onInspectBackupJson = { vm.inspectBackupJsonUri(it) },
                     onDismissBackupPreview = { vm.dismissBackupPreview() },
@@ -360,6 +381,7 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                     onDismissStaffImport = { vm.dismissStaffImportPreview() },
                     onConfirmStaffImport = { vm.confirmStaffImport() },
                     onSetThemeMode = { vm.setThemeMode(it) },
+                    onSyncV22SeedKeepingEdits = { vm.syncLatestV22SeedKeepingEdits() },
                     onResetToOriginalSeed = { vm.resetToOriginalSeed() }
                 )
             }

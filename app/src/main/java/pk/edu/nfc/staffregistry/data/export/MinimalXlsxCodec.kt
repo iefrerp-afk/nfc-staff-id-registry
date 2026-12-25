@@ -17,8 +17,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Pure-Kotlin, zero-AWT, dex-safe OOXML (.xlsx) writer & reader.
- * Exports all 5 workbook sheets matching Complete_Master_Staff_Enrollment_Registry.xlsx
- * and imports Staff_Master sheets without requiring Apache POI or java.awt.
+ * Exports all 7 sheets matching Complete_Master_Staff_Enrollment_Registry_v2.2.xlsx
+ * (compatible with Windows Desktop App v3.3) and reads Staff_Master sheets cleanly.
  */
 object MinimalXlsxCodec {
 
@@ -36,73 +36,82 @@ object MinimalXlsxCodec {
         blockedConflicts: List<BlockedConflictEntity>
     ) {
         val sortedMaster = staffMaster.sortedBy { it.personalNo }
+        val activeMaster = sortedMaster.filter { it.employmentStatus == RegistryConstants.EMP_ACTIVE }
+        val recentLeft = sortedMaster.filter { RegistryConstants.isDepartedEmploymentStatus(it.employmentStatus) }
         val sortedHist = historicalIds.sortedBy { it.personalNo }
         val sortedNew = newEnrollments.sortedBy { it.personalNo }
-        val sortedConflicts = blockedConflicts.sortedBy { it.id }
+        val sortedConflicts = blockedConflicts.sortedWith(
+            compareBy<BlockedConflictEntity> { RegistryBusinessRules.prioritySortRank(it.priority) }.thenBy { it.id }
+        )
 
         val nextId = RegistryBusinessRules.computeNextAvailableId(sortedMaster, sortedNew)
-        val syncedCount = sortedMaster.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 }
-        val missingCount = sortedMaster.count { it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes" }
+        val syncedActiveCount = activeMaster.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 }
+        val missingActiveCount = activeMaster.count { it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes" }
         val filledNewCount = sortedNew.count { it.fullStaffName.isNotBlank() }
 
+        // Sheet 1: Staff_Master (13 columns)
         val sheet1Rows = buildList<List<Any?>> {
-            add(listOf("Sr. No.", "Personal No.", "Staff Name", "Designation", "Department", "Roster Tier", "AF4C (Main)", "CKPG", "JYM", "Machine Sync Status", "Notes"))
+            add(listOf("Sr. No.", "Personal No.", "Staff Name", "Designation", "Department", "Employment Status", "Exit Date", "Roster Tier", "AF4C (Main)", "CKPG", "JYM", "Machine Sync Status", "Notes"))
             sortedMaster.forEachIndexed { idx, s ->
-                add(listOf(idx + 1, s.personalNo, s.staffName, s.designation, s.department, s.rosterTier, s.onAf4c, s.onCkpg, s.onJym, s.machineSyncStatus, s.notes))
+                add(listOf(idx + 1, s.personalNo, s.staffName, s.designation, s.department, s.employmentStatus, s.exitDate, s.rosterTier, s.onAf4c, s.onCkpg, s.onJym, s.machineSyncStatus, s.notes))
             }
         }
 
+        // Sheet 2: Final_Active_Staff (270 Active Staff — 13 columns)
         val sheet2Rows = buildList<List<Any?>> {
-            add(listOf("CAMPUS BIOMETRIC STAFF ENROLLMENT REGISTRY — MASTER DASHBOARD"))
-            add(listOf("Exported from NFC Staff ID Registry (Offline Android App) | Next New Staff ID: $nextId"))
-            add(emptyList())
-            add(listOf("Metric", "Count", "Notes"))
-            add(listOf("Active / Master Roster Staff (Sheet 1)", sortedMaster.size, "Active staff registry"))
-            add(listOf("Synced Across All 3 Machines", syncedCount, "AF4C211960443, CKPG224760097 & JYM6243800108"))
-            add(listOf("Missing on 1 or More Machines", missingCount, "Requires terminal enrollment"))
-            add(listOf("Blocked / Conflict / Verify IDs", sortedConflicts.size, "Unresolved: ${sortedConflicts.count { !it.isResolved }}"))
-            add(listOf("Total Unique Historical IDs (Sheet 3)", sortedHist.size, "Legacy IDs 1..524"))
-            add(listOf("New Hires Enrolled (ID 525+)", filledNewCount, "Filled entries in Sheet 4"))
-            add(listOf("Next Available New Staff ID", nextId, "Assign sequentially on all 3 terminals"))
-            add(emptyList())
-            add(listOf("Department", "Total Staff", "Synced All 3", "Needs Action"))
-            val byDept = sortedMaster.groupBy { it.department }
-            RegistryConstants.DEPARTMENTS.forEach { dept ->
-                val list = byDept[dept].orEmpty()
-                val synced = list.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 }
-                add(listOf(dept, list.size, synced, list.size - synced))
-            }
-            add(listOf("TOTAL MASTER ROSTER", sortedMaster.size, syncedCount, sortedMaster.size - syncedCount))
-            add(emptyList())
-            add(listOf("STANDARD ENROLLMENT SOP", "Instructions"))
-            RegistryConstants.STANDARD_ENROLLMENT_SOP.forEach { (step, desc) ->
-                add(listOf(step, desc))
+            add(listOf("Sr. No.", "Personal No.", "Staff Name", "Designation", "Department", "Employment Status", "Exit Date", "Roster Tier", "AF4C (Main)", "CKPG", "JYM", "Machine Sync Status", "Notes"))
+            activeMaster.forEachIndexed { idx, s ->
+                add(listOf(idx + 1, s.personalNo, s.staffName, s.designation, s.department, s.employmentStatus, s.exitDate, s.rosterTier, s.onAf4c, s.onCkpg, s.onJym, s.machineSyncStatus, s.notes))
             }
         }
 
+        // Sheet 3: Left_and_Inactive_Staff (119 Offboarding / Departed records)
+        val histById = sortedHist.associateBy { it.personalNo }
+        val conflictById = sortedConflicts.associateBy { it.id }
+        val seenLeft = mutableSetOf<Int>()
         val sheet3Rows = buildList<List<Any?>> {
-            add(listOf("Personal No.", "Recommended Clean Name", "Department", "Designation", "Registry Status", "AF4C211960443 (Main)", "CKPG224760097", "JYM6243800108", "Oct-Nov PDF Name", "Oct-Nov Days", "Admin Role", "Enrollment / Action Guidance"))
-            sortedHist.forEach { h ->
-                add(listOf(h.personalNo, h.recommendedCleanName, h.department, h.designation, h.registryStatus, h.af4cName, h.ckpgName, h.jymName, h.octNovPdfName, h.octNovDays, h.adminRole, h.guidance))
+            add(listOf("Offboarding Group", "Personal No.", "Staff Name", "Department", "Designation", "Employment Status", "Exit Date", "Admin Role", "AF4C Wiped", "CKPG Wiped", "JYM Wiped", "Admin Revoked", "Action / Guidance"))
+            recentLeft.sortedByDescending { it.personalNo }.forEach { s ->
+                seenLeft.add(s.personalNo)
+                val role = histById[s.personalNo]?.adminRole ?: (RegistryConstants.NOTABLE_ADMINS[s.personalNo]?.roleLabel ?: "User")
+                add(listOf("Confirmed Left (Recent)", s.personalNo, s.staffName, s.department, s.designation, s.employmentStatus, s.exitDate, role, if (s.biometricsWipedAf4c) "Yes" else "Pending", if (s.biometricsWipedCkpg) "Yes" else "Pending", if (s.biometricsWipedJym) "Yes" else "Pending", if (role == "User") "N/A" else if (s.adminRevoked) "Yes" else "PENDING", s.notes))
+            }
+            sortedHist.filter { it.employmentStatus == "Left (Former Owner)" && it.personalNo !in seenLeft }.forEach { h ->
+                seenLeft.add(h.personalNo)
+                val res = conflictById[h.personalNo]?.isResolved == true
+                add(listOf("Former Owner Left (Overwritten)", h.personalNo, h.recommendedCleanName, h.department, h.designation, h.employmentStatus, h.exitDate, h.adminRole, if (res) "Yes" else "Pending", if (res) "Yes" else "Pending", if (res) "Yes" else "Pending", if (h.adminRole == "User") "N/A" else if (res) "Yes" else "PENDING", h.guidance))
+            }
+            sortedHist.filter { it.employmentStatus == "Left / Inactive" && it.personalNo !in seenLeft }.forEach { h ->
+                add(listOf("Historical Left / Inactive", h.personalNo, h.recommendedCleanName, h.department, h.designation, h.employmentStatus, h.exitDate, h.adminRole, "Locked", "Locked", "Locked", "N/A", h.guidance))
             }
         }
 
+        // Sheet 4: Complete_All_451_IDs (14 columns)
         val sheet4Rows = buildList<List<Any?>> {
+            add(listOf("Personal No.", "Recommended Clean Name", "Department", "Designation", "Employment Status", "Exit Date", "Registry Status", "AF4C211960443 (Main)", "CKPG224760097", "JYM6243800108", "Oct-Nov PDF Name", "Oct-Nov Days", "Admin Role", "Enrollment / Action Guidance"))
+            sortedHist.forEach { h ->
+                add(listOf(h.personalNo, h.recommendedCleanName, h.department, h.designation, h.employmentStatus, h.exitDate, h.registryStatus, h.af4cName, h.ckpgName, h.jymName, h.octNovPdfName, h.octNovDays, h.adminRole, h.guidance))
+            }
+        }
+
+        // Sheet 5: New_Staff_Enrollment_525Plus (12 columns)
+        val sheet5Rows = buildList<List<Any?>> {
             add(listOf("Assigned Personal No.", "Full Staff Name", "Designation", "Department", "Joining / Enroll Date", "Enrolled on AF4C?", "Enrolled on CKPG?", "Enrolled on JYM?", "Added to Staff_Master?", "Overall Sync Status", "Machine Display Name (<=22 chars)", "Remarks"))
             sortedNew.forEach { n ->
                 add(listOf(n.personalNo, n.fullStaffName, n.designation, n.department, n.joiningDate, n.onAf4c, n.onCkpg, n.onJym, if (n.addedToMaster) "Yes" else "No", n.overallSyncStatus, n.machineDisplayName, n.remarks))
             }
         }
 
-        val missingList = sortedMaster.filter {
+        // Sheet 6: Do_Not_Use_and_Missing_IDs (9-col Part A + 8-col Part B)
+        val missingList = activeMaster.filter {
             it.personalNo in RegistryConstants.ORIGINAL_MISSING_IDS || it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes"
         }
         val partBHeaderIdx = sortedConflicts.size + 4
-        val sheet5Rows = buildList<List<Any?>> {
-            add(listOf("PART A — BLOCKED, DUPLICATE & OVERWRITTEN IDs (${sortedConflicts.size} IDs — DO NOT ASSIGN TO NEW STAFF)"))
-            add(listOf("ID", "Category", "Current Name on AF4C", "Correct Official ID", "Official Staff Name", "Department", "Rule / Action", "Resolved"))
+        val sheet6Rows = buildList<List<Any?>> {
+            add(listOf("PART A — BLOCKED, DUPLICATE & OVERWRITTEN IDs (${sortedConflicts.size} IDs — PRIORITY ORDER)"))
+            add(listOf("ID", "Priority", "Category", "Original Owner Status", "Current Name on AF4C", "Correct Official ID", "Official Staff Name", "Department", "Rule / Action", "Resolved"))
             sortedConflicts.forEach { c ->
-                add(listOf(c.id, c.category, c.currentNameOnAf4c, c.correctOfficialId ?: "-", c.officialStaffName, c.department, c.ruleAction, if (c.isResolved) "Yes" else "No"))
+                add(listOf(c.id, c.priority, c.category, c.originalOwnerStatus, c.currentNameOnAf4c, c.correctOfficialId ?: "-", c.officialStaffName, c.department, c.ruleAction, if (c.isResolved) "Yes" else "No"))
             }
             add(emptyList())
             add(listOf("PART B — OFFICIAL / ACTIVE STAFF MISSING FROM 1 OR MORE MACHINES (${missingList.size} IDs)"))
@@ -114,12 +123,45 @@ object MinimalXlsxCodec {
             }
         }
 
+        // Sheet 7: Dashboard_Summary
+        val sheet7Rows = buildList<List<Any?>> {
+            add(listOf("CAMPUS BIOMETRIC STAFF ENROLLMENT REGISTRY v2.2 — MASTER DASHBOARD"))
+            add(listOf("Exported from NFC Staff ID Registry v2.0 (Offline Android App) | Next New Staff ID: $nextId"))
+            add(emptyList())
+            add(listOf("Metric", "Count", "Notes"))
+            add(listOf("Active Staff (Final_Active_Staff)", activeMaster.size, "Active master roster"))
+            add(listOf("Synced Across All 3 Machines (Active)", syncedActiveCount, "AF4C211960443, CKPG224760097 & JYM6243800108"))
+            add(listOf("Missing on 1 or More Machines", missingActiveCount, "Requires terminal enrollment"))
+            add(listOf("P1 Urgent Overwrites (Both Active)", sortedConflicts.count { it.priority.startsWith("P1") }, "IDs 11 & 155"))
+            add(listOf("Recent Left / Offboarding", recentLeft.size, "IDs 179 & 316 (wipe FP/Face/PIN & revoke Admin)"))
+            add(listOf("Total Left & Inactive Staff", sheet3Rows.size - 1, "Departed / Locked IDs — never reuse"))
+            add(listOf("Total Unique Historical IDs", sortedHist.size, "Legacy IDs 1..524"))
+            add(listOf("New Hires Enrolled (ID 525+)", filledNewCount, "Filled entries in Sheet 5"))
+            add(listOf("Next Available New Staff ID", nextId, "Assign sequentially on all 3 terminals"))
+            add(emptyList())
+            add(listOf("Department", "Active Staff", "Synced All 3", "Needs Action"))
+            val byDept = activeMaster.groupBy { it.department }
+            RegistryConstants.DEPARTMENTS.forEach { dept ->
+                val list = byDept[dept].orEmpty()
+                val synced = list.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 }
+                add(listOf(dept, list.size, synced, list.size - synced))
+            }
+            add(listOf("TOTAL ACTIVE STAFF", activeMaster.size, syncedActiveCount, activeMaster.size - syncedActiveCount))
+            add(emptyList())
+            add(listOf("STANDARD ENROLLMENT & OFFBOARDING SOP", "Instructions"))
+            RegistryConstants.STANDARD_ENROLLMENT_AND_OFFBOARDING_SOP.forEach { (step, desc) ->
+                add(listOf(step, desc))
+            }
+        }
+
         val sheets = listOf(
             SheetSpec("Staff_Master", sheet1Rows, setOf(0)),
-            SheetSpec("Dashboard_Summary", sheet2Rows, setOf(0, 3, 12, 34)),
-            SheetSpec("Complete_All_451_IDs", sheet3Rows, setOf(0)),
-            SheetSpec("New_Staff_Enrollment_525Plus", sheet4Rows, setOf(0)),
-            SheetSpec("Do_Not_Use_and_Missing_IDs", sheet5Rows, setOf(0, 1, partBHeaderIdx, partBHeaderIdx + 1))
+            SheetSpec("Final_Active_Staff", sheet2Rows, setOf(0)),
+            SheetSpec("Left_and_Inactive_Staff", sheet3Rows, setOf(0)),
+            SheetSpec("Complete_All_451_IDs", sheet4Rows, setOf(0)),
+            SheetSpec("New_Staff_Enrollment_525Plus", sheet5Rows, setOf(0)),
+            SheetSpec("Do_Not_Use_and_Missing_IDs", sheet6Rows, setOf(0, 1, partBHeaderIdx, partBHeaderIdx + 1)),
+            SheetSpec("Dashboard_Summary", sheet7Rows, setOf(0, 3, 14, 36))
         )
 
         ZipOutputStream(output).use { zos ->

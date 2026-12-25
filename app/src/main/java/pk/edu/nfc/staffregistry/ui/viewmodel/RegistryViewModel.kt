@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import pk.edu.nfc.staffregistry.StaffRegistryApplication
 import pk.edu.nfc.staffregistry.data.RegistryConstants
 import pk.edu.nfc.staffregistry.data.export.BackupJsonCodec
@@ -29,6 +28,7 @@ import pk.edu.nfc.staffregistry.data.local.NewEnrollmentEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 import pk.edu.nfc.staffregistry.data.prefs.ThemeMode
 import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
+import pk.edu.nfc.staffregistry.domain.UnrevokedAdminAlert
 
 data class DepartmentStat(
     val department: String,
@@ -38,19 +38,25 @@ data class DepartmentStat(
 )
 
 data class DashboardKpis(
-    val masterCount: Int = 0,
-    val syncedAll3Count: Int = 0,
-    val missingCount: Int = 0,
+    val totalMasterCount: Int = 0,
+    val activeStaffCount: Int = 0,
+    val syncedAll3ActiveCount: Int = 0,
+    val missingActiveCount: Int = 0,
+    val p1UrgentCount: Int = 0,
+    val recentLeftCount: Int = 0,
+    val offboardingPendingCount: Int = 0,
+    val totalLeftAndInactiveCount: Int = 0,
     val blockedTotalCount: Int = 0,
     val unresolvedConflictCount: Int = 0,
-    val overwrittenCount: Int = 0,
     val historicalCount: Int = 0,
     val nextNewId: Int = RegistryConstants.MIN_NEW_STAFF_ID,
-    val af4cCount: Int = 0,
-    val ckpgCount: Int = 0,
-    val jymCount: Int = 0,
+    val af4cActiveCount: Int = 0,
+    val ckpgActiveCount: Int = 0,
+    val jymActiveCount: Int = 0,
     val filledNewHiresCount: Int = 0,
-    val departmentStats: List<DepartmentStat> = emptyList()
+    val unrevokedAdminAlerts: List<UnrevokedAdminAlert> = emptyList(),
+    val activeDepartmentStats: List<DepartmentStat> = emptyList(),
+    val allDepartmentStats: List<DepartmentStat> = emptyList()
 )
 
 class RegistryViewModel(application: Application) : AndroidViewModel(application) {
@@ -71,56 +77,89 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
     val themeMode: StateFlow<ThemeMode> = repo.themeModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.SYSTEM)
 
+    val seedVersion: StateFlow<Int> = repo.seedVersionFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RegistryConstants.CURRENT_SEED_VERSION)
+
     val dashboardKpis: StateFlow<DashboardKpis> = combine(
         staffMaster,
         historicalIds,
         newEnrollments,
         blockedConflicts
     ) { master, hist, newHires, conflicts ->
-        val byDept = master.groupBy { it.department }
-        val allDeptNames = (RegistryConstants.DEPARTMENTS + byDept.keys).distinct()
-        val deptStats = allDeptNames.map { dept ->
-            val items = byDept[dept].orEmpty()
-            val synced = items.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 }
-            DepartmentStat(
-                department = dept,
-                totalCount = items.size,
-                syncedCount = synced,
-                needsActionCount = items.size - synced
-            )
-        }.sortedWith(compareByDescending<DepartmentStat> { it.totalCount }.thenBy { it.department })
+        val activeMaster = master.filter { it.employmentStatus == RegistryConstants.EMP_ACTIVE }
+        val recentLeft = master.filter { RegistryConstants.isDepartedEmploymentStatus(it.employmentStatus) }
+        val histById = hist.associateBy { it.personalNo }
+
+        fun buildDeptStats(source: List<StaffMasterEntity>): List<DepartmentStat> {
+            val byDept = source.groupBy { it.department }
+            val allDeptNames = (RegistryConstants.DEPARTMENTS + byDept.keys).distinct()
+            return allDeptNames.map { dept ->
+                val items = byDept[dept].orEmpty()
+                val synced = items.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 }
+                DepartmentStat(
+                    department = dept,
+                    totalCount = items.size,
+                    syncedCount = synced,
+                    needsActionCount = items.size - synced
+                )
+            }.sortedWith(compareByDescending<DepartmentStat> { it.totalCount }.thenBy { it.department })
+        }
+
+        val offboardingPending = recentLeft.count { s ->
+            val role = histById[s.personalNo]?.adminRole ?: RegistryConstants.NOTABLE_ADMINS[s.personalNo]?.roleLabel
+            RegistryBusinessRules.isOffboardingIncomplete(s, role)
+        }
+
+        val totalLeftIds = buildSet {
+            recentLeft.forEach { add(it.personalNo) }
+            hist.forEach { h ->
+                if (RegistryConstants.isDepartedEmploymentStatus(h.employmentStatus)) {
+                    add(h.personalNo)
+                }
+            }
+        }
 
         DashboardKpis(
-            masterCount = master.size,
-            syncedAll3Count = master.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 },
-            missingCount = master.count { it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes" },
+            totalMasterCount = master.size,
+            activeStaffCount = activeMaster.size,
+            syncedAll3ActiveCount = activeMaster.count { it.machineSyncStatus == RegistryConstants.SYNC_ALL_3 },
+            missingActiveCount = activeMaster.count { it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes" },
+            p1UrgentCount = conflicts.count { it.priority.startsWith("P1") && !it.isResolved },
+            recentLeftCount = recentLeft.size,
+            offboardingPendingCount = offboardingPending,
+            totalLeftAndInactiveCount = totalLeftIds.size,
             blockedTotalCount = conflicts.size,
             unresolvedConflictCount = conflicts.count { !it.isResolved },
-            overwrittenCount = conflicts.count { it.category.contains("Overwritten", ignoreCase = true) },
             historicalCount = hist.size,
             nextNewId = RegistryBusinessRules.computeNextAvailableId(master, newHires),
-            af4cCount = master.count { it.onAf4c == "Yes" },
-            ckpgCount = master.count { it.onCkpg == "Yes" },
-            jymCount = master.count { it.onJym == "Yes" },
+            af4cActiveCount = activeMaster.count { it.onAf4c == "Yes" },
+            ckpgActiveCount = activeMaster.count { it.onCkpg == "Yes" },
+            jymActiveCount = activeMaster.count { it.onJym == "Yes" },
             filledNewHiresCount = newHires.count { it.fullStaffName.isNotBlank() },
-            departmentStats = deptStats
+            unrevokedAdminAlerts = RegistryBusinessRules.findUnrevokedDepartedAdmins(master, hist, conflicts),
+            activeDepartmentStats = buildDeptStats(activeMaster),
+            allDepartmentStats = buildDeptStats(master)
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardKpis())
 
     // Cross-tab navigation filter/focus state
+    private val _staffEmploymentFilter = MutableStateFlow(RegistryConstants.EMP_ACTIVE)
+    val staffEmploymentFilter: StateFlow<String> = _staffEmploymentFilter.asStateFlow()
+
     private val _staffDepartmentFilter = MutableStateFlow("All Departments")
     val staffDepartmentFilter: StateFlow<String> = _staffDepartmentFilter.asStateFlow()
 
     private val _staffFilterChip = MutableStateFlow("All")
     val staffFilterChip: StateFlow<String> = _staffFilterChip.asStateFlow()
 
-    private val _enrollSubTab = MutableStateFlow(0) // 0 = New Hires, 1 = Quick ID Lookup
+    private val _enrollSubTab = MutableStateFlow(0)
     val enrollSubTab: StateFlow<Int> = _enrollSubTab.asStateFlow()
 
     private val _openEnrollModalTrigger = MutableStateFlow(false)
     val openEnrollModalTrigger: StateFlow<Boolean> = _openEnrollModalTrigger.asStateFlow()
 
-    private val _alertsSubTab = MutableStateFlow(0) // 0 = Conflicts, 1 = Missing, 2 = Backup/Settings
+    // 0 = Conflicts (27), 1 = Missing (13), 2 = Offboarding (119), 3 = Tools
+    private val _alertsSubTab = MutableStateFlow(0)
     val alertsSubTab: StateFlow<Int> = _alertsSubTab.asStateFlow()
 
     private val _focusedHistoricalId = MutableStateFlow<Int?>(null)
@@ -140,7 +179,7 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            repo.ensureSeededOnFirstLaunch()
+            repo.ensureSeededOrUpgraded()
             _isSeeding.value = false
         }
     }
@@ -148,6 +187,10 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
     fun observeStaffById(personalNo: Int): Flow<StaffMasterEntity?> = repo.observeStaffById(personalNo)
     fun observeHistoricalById(personalNo: Int): Flow<HistoricalIdEntity?> = repo.observeHistoricalById(personalNo)
     fun observeRelatedConflicts(personalNo: Int): Flow<List<BlockedConflictEntity>> = repo.observeRelatedConflicts(personalNo)
+
+    fun setStaffEmploymentFilter(filter: String) {
+        _staffEmploymentFilter.value = filter
+    }
 
     fun setStaffDepartmentFilter(dept: String) {
         _staffDepartmentFilter.value = dept
@@ -190,11 +233,30 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repo.setThemeMode(mode) }
     }
 
-    // Staff CRUD
+    // Staff CRUD & Offboarding
     fun updateStaff(updated: StaffMasterEntity, clearSpecialStatus: Boolean = false) {
         viewModelScope.launch {
             repo.updateStaffMember(updated, clearSpecialStatus)
             _statusMessage.value = "Updated ID ${updated.personalNo} (${updated.staffName})"
+        }
+    }
+
+    fun offboardStaff(personalNo: Int, newStatus: String, exitDate: String) {
+        viewModelScope.launch {
+            repo.offboardStaffMember(personalNo, newStatus, exitDate)
+            _statusMessage.value = "Marked ID $personalNo as $newStatus — complete 3-machine biometric wipe checklist"
+        }
+    }
+
+    fun updateOffboardingChecklist(
+        personalNo: Int,
+        wipedAf4c: Boolean? = null,
+        wipedCkpg: Boolean? = null,
+        wipedJym: Boolean? = null,
+        adminRevoked: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            repo.updateOffboardingChecklist(personalNo, wipedAf4c, wipedCkpg, wipedJym, adminRevoked)
         }
     }
 
@@ -243,16 +305,23 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // Reset Seed
+    // Non-destructive v2.2 Seed Sync + Full Reset
+    fun syncLatestV22SeedKeepingEdits() {
+        viewModelScope.launch {
+            val summary = repo.syncLatestV22SeedKeepingEdits()
+            _statusMessage.value = "Synced v2.2 seed (kept your edits): ${summary.updatedStaff} staff, ${summary.updatedConflicts} conflict priorities updated"
+        }
+    }
+
     fun resetToOriginalSeed() {
         viewModelScope.launch {
             repo.resetToOriginalSeedData()
-            _statusMessage.value = "Database reset to original seed registry (272 master / 451 historical)"
+            _statusMessage.value = "Database reset to original v2.2 seed (270 Active, 2 Left, 451 Historical)"
         }
     }
 
     // =========================================================================
-    // SAF EXPORTS & IMPORTS (NO LEGACY STORAGE PERMISSIONS)
+    // SAF EXPORTS & IMPORTS
     // =========================================================================
 
     fun exportFullJsonBackup(uri: Uri) {
@@ -268,7 +337,7 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(jsonText.toByteArray(Charsets.UTF_8))
                 } ?: error("Unable to open destination file.")
-                "Exported full JSON backup (${snap.staffMaster.size} staff, ${snap.historicalIds.size} historical IDs)"
+                "Exported v2 JSON backup (${snap.staffMaster.size} staff, ${snap.historicalIds.size} historical IDs)"
             }
             _statusMessage.value = res.getOrElse { "Backup export failed: ${it.message}" }
         }
@@ -300,7 +369,7 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repo.restoreFromBackup(preview, replaceAll)
             val modeText = if (replaceAll) "Replaced database" else "Merged backup"
-            _statusMessage.value = "$modeText (${preview.staffMasterCount} staff, ${preview.historicalCount} historical IDs)"
+            _statusMessage.value = "$modeText from v${preview.sourceSchemaVersion} JSON (${preview.staffMasterCount} staff, ${preview.historicalCount} historical)"
         }
     }
 
@@ -310,6 +379,8 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
                 val snap = repo.snapshotAll()
                 val csv = when (type) {
                     CsvExportType.STAFF_MASTER -> CsvExporter.exportStaffMaster(snap.staffMaster)
+                    CsvExportType.FINAL_ACTIVE_STAFF -> CsvExporter.exportFinalActiveStaff(snap.staffMaster)
+                    CsvExportType.LEFT_AND_INACTIVE -> CsvExporter.exportLeftAndInactiveStaff(snap.staffMaster, snap.historicalIds, snap.blockedConflicts)
                     CsvExportType.ALL_451_IDS -> CsvExporter.exportHistoricalIds(snap.historicalIds)
                     CsvExportType.NEW_ENROLLMENTS -> CsvExporter.exportNewEnrollments(snap.newEnrollments)
                     CsvExportType.CONFLICTS_AND_MISSING -> CsvExporter.exportConflictsAndMissing(snap.blockedConflicts, snap.staffMaster)
@@ -336,7 +407,7 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
                         blockedConflicts = snap.blockedConflicts
                     )
                 } ?: error("Unable to open XLSX destination.")
-                "Exported 5-sheet Excel workbook (.xlsx)"
+                "Exported 7-sheet Excel v2.2 workbook (.xlsx)"
             }
             _statusMessage.value = res.getOrElse { "Excel export failed: ${it.message}" }
         }

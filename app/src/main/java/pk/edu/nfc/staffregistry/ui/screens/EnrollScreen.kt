@@ -3,7 +3,6 @@ package pk.edu.nfc.staffregistry.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,6 +31,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Publish
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -165,7 +165,12 @@ fun EnrollScreen(
                 newEnrollments = newEnrollments,
                 blockedConflicts = blockedConflicts,
                 onOpenStaffDetail = onOpenStaffDetail,
-                onOpenHistoricalId = onOpenHistoricalId
+                onOpenHistoricalId = onOpenHistoricalId,
+                onEnrollNextNewHire = {
+                    onSubTabChange(0)
+                    editingSlot = null
+                    showAddSheet = true
+                }
             )
         }
     }
@@ -214,7 +219,6 @@ private fun NewHiresSubTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Prominent Next Available Sequential ID Banner
         item(key = "next_id_banner") {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -230,7 +234,7 @@ private fun NewHiresSubTab(
                         Column {
                             Text("NEXT AVAILABLE SEQUENTIAL ID", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.88f))
                             Text("#$nextAvailableId", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
-                            Text("Never reuse legacy IDs 1–524", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.9f))
+                            Text("Never reuse departed or legacy IDs 1–524", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.9f))
                         }
                         Button(
                             onClick = onClickEnrollNext,
@@ -246,7 +250,6 @@ private fun NewHiresSubTab(
             }
         }
 
-        // Filter toggle: Filled Hires vs Reserved Empty Slots 525..600
         item(key = "slot_filter") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -420,7 +423,8 @@ private fun QuickIdLookupSubTab(
     newEnrollments: List<NewEnrollmentEntity>,
     blockedConflicts: List<BlockedConflictEntity>,
     onOpenStaffDetail: (Int) -> Unit,
-    onOpenHistoricalId: (Int) -> Unit
+    onOpenHistoricalId: (Int) -> Unit,
+    onEnrollNextNewHire: () -> Unit
 ) {
     var lookupInput by remember { mutableStateOf("") }
     val trimmed = lookupInput.trim()
@@ -452,7 +456,7 @@ private fun QuickIdLookupSubTab(
         item(key = "lookup_input") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Counter Pre-Check: Enter any Personal No. (e.g. 11, 20, 456, 525) or Staff Name before touching any biometric terminal.",
+                    "Counter Pre-Check: Enter any Personal No. (e.g. 11, 179, 316, 18, 525) or Staff Name before touching any biometric terminal.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -474,8 +478,8 @@ private fun QuickIdLookupSubTab(
                 }
                 Card(
                     shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = toneColor.copy(alpha = 0.10f)),
-                    border = BorderStroke(1.5.dp, toneColor.copy(alpha = 0.50f)),
+                    colors = CardDefaults.cardColors(containerColor = toneColor.copy(alpha = 0.11f)),
+                    border = BorderStroke(1.5.dp, toneColor.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,6 +490,19 @@ private fun QuickIdLookupSubTab(
                         Text(numericVerdict.subtitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(numericVerdict.detail, style = MaterialTheme.typography.bodySmall)
 
+                        if (numericVerdict.showEnrollNextButton) {
+                            Button(
+                                onClick = onEnrollNextNewHire,
+                                colors = ButtonDefaults.buttonColors(containerColor = StatusSyncedGreen, contentColor = Color.White),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.PersonAdd, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Enroll New Hire as ID $nextAvailableId+", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (numericVerdict.redirectOfficialId != null) {
                                 Button(
@@ -493,12 +510,12 @@ private fun QuickIdLookupSubTab(
                                     colors = ButtonDefaults.buttonColors(containerColor = toneColor, contentColor = Color.White),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Text("Inspect Official ID #${numericVerdict.redirectOfficialId}")
+                                    Text("Inspect ID #${numericVerdict.redirectOfficialId}")
                                     Spacer(Modifier.width(4.dp))
                                     Icon(Icons.AutoMirrored.Filled.ArrowForward, null, modifier = Modifier.size(15.dp))
                                 }
                             } else if (numericVerdict.staffInMaster && numericVerdict.personalNo != null) {
-                                Button(
+                                OutlinedButton(
                                     onClick = { onOpenStaffDetail(numericVerdict.personalNo) },
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
@@ -524,9 +541,16 @@ private fun QuickIdLookupSubTab(
                         border = BorderStroke(1.dp, StatusSyncedGreen.copy(alpha = 0.4f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("No Existing Match Found", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = StatusSyncedGreen)
                             Text("Safe to enroll \"$trimmed\" under next available ID #$nextAvailableId.", style = MaterialTheme.typography.bodySmall)
+                            Button(
+                                onClick = onEnrollNextNewHire,
+                                colors = ButtonDefaults.buttonColors(containerColor = StatusSyncedGreen, contentColor = Color.White),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Enroll New Hire as ID $nextAvailableId+")
+                            }
                         }
                     }
                 }
@@ -642,7 +666,6 @@ private fun AddEditNewStaffSheet(
                 fontWeight = FontWeight.Bold
             )
 
-            // Assigned Personal No. with lock protection + Copy button
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = idText,
@@ -668,7 +691,6 @@ private fun AddEditNewStaffSheet(
                 }
             }
 
-            // Explicit <=524 Block Warning Banner
             AnimatedVisibility(visible = legacyBlockedVerdict != null) {
                 legacyBlockedVerdict?.let { v ->
                     Surface(
@@ -693,7 +715,6 @@ private fun AddEditNewStaffSheet(
                 }
             }
 
-            // Full Staff Name
             OutlinedTextField(
                 value = fullName,
                 onValueChange = { input ->
@@ -708,7 +729,6 @@ private fun AddEditNewStaffSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Live Pre-Enrollment Duplicate Name Detector Warning Card
             AnimatedVisibility(visible = liveDuplicates.isNotEmpty()) {
                 val suggestedTag = RegistryBusinessRules.suggestDisambiguatedMachineLabel(fullName, department)
                 Surface(
@@ -747,7 +767,6 @@ private fun AddEditNewStaffSheet(
                 }
             }
 
-            // Machine Display Name (<=22 chars) + live counter + Copy
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = machineLabel,
@@ -783,7 +802,6 @@ private fun AddEditNewStaffSheet(
                 onSelect = { department = it }
             )
 
-            // Joining Date (Material 3 DatePickerDialog)
             OutlinedButton(
                 onClick = { showDatePicker = true },
                 shape = RoundedCornerShape(12.dp),
@@ -794,7 +812,6 @@ private fun AddEditNewStaffSheet(
                 Text("Joining / Enroll Date: $joiningDate")
             }
 
-            // Per-Machine Enrollment Segmented Toggles
             Text("Terminal Enrollment Checklist", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             MachineEnrollToggleRow("AF4C (Main)", onAf4c) { onAf4c = it }
             MachineEnrollToggleRow("CKPG (Machine 2)", onCkpg) { onCkpg = it }

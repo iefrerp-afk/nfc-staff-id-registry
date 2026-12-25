@@ -8,10 +8,12 @@ import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
 
 enum class CsvExportType(val defaultFileName: String, val label: String) {
-    STAFF_MASTER("Staff_Master.csv", "Staff Master (Active Roster)"),
-    ALL_451_IDS("Complete_All_451_IDs.csv", "Complete 451 Historical IDs"),
+    STAFF_MASTER("Staff_Master.csv", "Staff Master (All 272 — 13 cols)"),
+    FINAL_ACTIVE_STAFF("Final_Active_Staff.csv", "Final Active Staff (270 Active)"),
+    LEFT_AND_INACTIVE("Left_and_Inactive_Staff.csv", "Left & Inactive Staff (119 Offboarding)"),
+    ALL_451_IDS("Complete_All_451_IDs.csv", "Complete 451 Historical IDs (14 cols)"),
     NEW_ENROLLMENTS("New_Staff_Enrollment_525Plus.csv", "New Staff Enrollment (525+)"),
-    CONFLICTS_AND_MISSING("Conflicts_and_Missing.csv", "Conflicts & Missing IDs")
+    CONFLICTS_AND_MISSING("Conflicts_and_Missing.csv", "Conflicts (P1–P3) & Missing IDs")
 }
 
 data class ImportedStaffRow(
@@ -19,6 +21,8 @@ data class ImportedStaffRow(
     val staffName: String,
     val designation: String,
     val department: String,
+    val employmentStatus: String,
+    val exitDate: String,
     val rosterTier: String,
     val onAf4c: String,
     val onCkpg: String,
@@ -50,7 +54,7 @@ object CsvExporter {
     }
 
     fun exportStaffMaster(list: List<StaffMasterEntity>): String = buildString {
-        appendLine(row("Sr. No.", "Personal No.", "Staff Name", "Designation", "Department", "Roster Tier", "AF4C (Main)", "CKPG", "JYM", "Machine Sync Status", "Notes"))
+        appendLine(row("Sr. No.", "Personal No.", "Staff Name", "Designation", "Department", "Employment Status", "Exit Date", "Roster Tier", "AF4C (Main)", "CKPG", "JYM", "Machine Sync Status", "Notes"))
         list.sortedBy { it.personalNo }.forEachIndexed { idx, s ->
             appendLine(
                 row(
@@ -59,6 +63,8 @@ object CsvExporter {
                     s.staffName,
                     s.designation,
                     s.department,
+                    s.employmentStatus,
+                    s.exitDate,
                     s.rosterTier,
                     s.onAf4c,
                     s.onCkpg,
@@ -70,8 +76,99 @@ object CsvExporter {
         }
     }
 
+    fun exportFinalActiveStaff(list: List<StaffMasterEntity>): String {
+        return exportStaffMaster(list.filter { it.employmentStatus == RegistryConstants.EMP_ACTIVE })
+    }
+
+    fun exportLeftAndInactiveStaff(
+        staffMaster: List<StaffMasterEntity>,
+        historicalIds: List<HistoricalIdEntity>,
+        conflicts: List<BlockedConflictEntity>
+    ): String = buildString {
+        appendLine(row("Group", "Personal No.", "Staff Name", "Department", "Designation", "Employment Status", "Exit Date", "Admin Role", "AF4C Wiped", "CKPG Wiped", "JYM Wiped", "Admin Revoked", "Action / Guidance"))
+        val histById = historicalIds.associateBy { it.personalNo }
+        val conflictById = conflicts.associateBy { it.id }
+
+        // Group 1: Confirmed Recent Left / Terminated in Staff Master
+        val recentLeft = staffMaster
+            .filter { RegistryConstants.isDepartedEmploymentStatus(it.employmentStatus) }
+            .sortedByDescending { it.personalNo }
+        val seenIds = mutableSetOf<Int>()
+        recentLeft.forEach { s ->
+            seenIds.add(s.personalNo)
+            val role = histById[s.personalNo]?.adminRole ?: (RegistryConstants.NOTABLE_ADMINS[s.personalNo]?.roleLabel ?: "User")
+            appendLine(
+                row(
+                    "Confirmed Left (Recent)",
+                    s.personalNo,
+                    s.staffName,
+                    s.department,
+                    s.designation,
+                    s.employmentStatus,
+                    s.exitDate,
+                    role,
+                    if (s.biometricsWipedAf4c) "Yes" else "Pending",
+                    if (s.biometricsWipedCkpg) "Yes" else "Pending",
+                    if (s.biometricsWipedJym) "Yes" else "Pending",
+                    if (role == "User") "N/A" else if (s.adminRevoked) "Yes" else "PENDING",
+                    s.notes
+                )
+            )
+        }
+
+        // Group 2: Former Owner Left (ID Overwritten on AF4C)
+        historicalIds
+            .filter { it.employmentStatus == "Left (Former Owner)" && it.personalNo !in seenIds }
+            .sortedBy { it.personalNo }
+            .forEach { h ->
+                seenIds.add(h.personalNo)
+                val resolved = conflictById[h.personalNo]?.isResolved == true
+                appendLine(
+                    row(
+                        "Former Owner Left (Overwritten)",
+                        h.personalNo,
+                        h.recommendedCleanName,
+                        h.department,
+                        h.designation,
+                        h.employmentStatus,
+                        h.exitDate,
+                        h.adminRole,
+                        if (resolved) "Yes" else "Pending",
+                        if (resolved) "Yes" else "Pending",
+                        if (resolved) "Yes" else "Pending",
+                        if (h.adminRole == "User") "N/A" else if (resolved) "Yes" else "PENDING",
+                        h.guidance
+                    )
+                )
+            }
+
+        // Group 3: Historical Left / Inactive (0 punches)
+        historicalIds
+            .filter { it.employmentStatus == "Left / Inactive" && it.personalNo !in seenIds }
+            .sortedBy { it.personalNo }
+            .forEach { h ->
+                appendLine(
+                    row(
+                        "Historical Left / Inactive",
+                        h.personalNo,
+                        h.recommendedCleanName,
+                        h.department,
+                        h.designation,
+                        h.employmentStatus,
+                        h.exitDate,
+                        h.adminRole,
+                        "Locked",
+                        "Locked",
+                        "Locked",
+                        "N/A",
+                        h.guidance
+                    )
+                )
+            }
+    }
+
     fun exportHistoricalIds(list: List<HistoricalIdEntity>): String = buildString {
-        appendLine(row("Personal No.", "Recommended Clean Name", "Department", "Designation", "Registry Status", "AF4C211960443 (Main)", "CKPG224760097", "JYM6243800108", "Oct-Nov PDF Name", "Oct-Nov Days", "Admin Role", "Enrollment / Action Guidance"))
+        appendLine(row("Personal No.", "Recommended Clean Name", "Department", "Designation", "Employment Status", "Exit Date", "Registry Status", "AF4C211960443 (Main)", "CKPG224760097", "JYM6243800108", "Oct-Nov PDF Name", "Oct-Nov Days", "Admin Role", "Enrollment / Action Guidance"))
         list.sortedBy { it.personalNo }.forEach { h ->
             appendLine(
                 row(
@@ -79,6 +176,8 @@ object CsvExporter {
                     h.recommendedCleanName,
                     h.department,
                     h.designation,
+                    h.employmentStatus,
+                    h.exitDate,
                     h.registryStatus,
                     h.af4cName,
                     h.ckpgName,
@@ -118,27 +217,34 @@ object CsvExporter {
         conflicts: List<BlockedConflictEntity>,
         staffMaster: List<StaffMasterEntity>
     ): String = buildString {
-        appendLine(row("PART A — BLOCKED, DUPLICATE & OVERWRITTEN IDs"))
-        appendLine(row("ID", "Category", "Current Name on AF4C", "Correct Official ID", "Official Staff Name", "Department", "Rule / Action", "Resolved"))
-        conflicts.sortedBy { it.id }.forEach { c ->
-            appendLine(
-                row(
-                    c.id,
-                    c.category,
-                    c.currentNameOnAf4c,
-                    c.correctOfficialId?.toString() ?: "-",
-                    c.officialStaffName,
-                    c.department,
-                    c.ruleAction,
-                    if (c.isResolved) "Yes" else "No"
+        appendLine(row("PART A — BLOCKED, DUPLICATE & OVERWRITTEN IDs (PRIORITY ORDER)"))
+        appendLine(row("ID", "Priority", "Category", "Original Owner Status", "Current Name on AF4C", "Correct Official ID", "Official Staff Name", "Department", "Rule / Action", "Resolved"))
+        conflicts
+            .sortedWith(compareBy<BlockedConflictEntity> { RegistryBusinessRules.prioritySortRank(it.priority) }.thenBy { it.id })
+            .forEach { c ->
+                appendLine(
+                    row(
+                        c.id,
+                        c.priority,
+                        c.category,
+                        c.originalOwnerStatus,
+                        c.currentNameOnAf4c,
+                        c.correctOfficialId?.toString() ?: "-",
+                        c.officialStaffName,
+                        c.department,
+                        c.ruleAction,
+                        if (c.isResolved) "Yes" else "No"
+                    )
                 )
-            )
-        }
+            }
         appendLine()
         appendLine(row("PART B — OFFICIAL / ACTIVE STAFF MISSING FROM 1 OR MORE MACHINES"))
         appendLine(row("Official ID", "Staff Name", "Department", "Designation", "On AF4C?", "On CKPG?", "On JYM?", "Machine Label Suggestion"))
         val missingRows = staffMaster
-            .filter { it.personalNo in RegistryConstants.ORIGINAL_MISSING_IDS || it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes" }
+            .filter {
+                it.employmentStatus == RegistryConstants.EMP_ACTIVE &&
+                    (it.personalNo in RegistryConstants.ORIGINAL_MISSING_IDS || it.onAf4c != "Yes" || it.onCkpg != "Yes" || it.onJym != "Yes")
+            }
             .sortedBy { it.personalNo }
         missingRows.forEach { m ->
             val label = RegistryConstants.MACHINE_LABEL_SUGGESTIONS[m.personalNo]
@@ -227,6 +333,8 @@ object CsvExporter {
         }
         val colDesig = findCol("designation")
         val colDept = findCol("department", "dept")
+        val colEmpStatus = findCol("employment status")
+        val colExitDate = findCol("exit date")
         val colTier = findCol("roster tier", "tier")
         val colAf4c = findCol("af4c")
         val colCkpg = findCol("ckpg")
@@ -262,11 +370,24 @@ object CsvExporter {
                 RegistryBusinessRules.recomputeMachineSyncStatus(af4c, ckpg, jym, existing?.machineSyncStatus ?: "")
             }
 
+            val empStatus = if (colEmpStatus >= 0) {
+                cols.getOrNull(colEmpStatus)?.trim().takeIf { !it.isNullOrBlank() } ?: (existing?.employmentStatus ?: RegistryConstants.EMP_ACTIVE)
+            } else {
+                existing?.employmentStatus ?: RegistryConstants.EMP_ACTIVE
+            }
+            val exitDate = if (colExitDate >= 0) {
+                cols.getOrNull(colExitDate)?.trim().orEmpty()
+            } else {
+                existing?.exitDate ?: ""
+            }
+
             val parsed = ImportedStaffRow(
                 personalNo = pno,
                 staffName = name,
                 designation = cols.getOrNull(colDesig)?.trim().takeIf { !it.isNullOrBlank() } ?: (existing?.designation ?: "Staff"),
                 department = cols.getOrNull(colDept)?.trim().takeIf { !it.isNullOrBlank() } ?: (existing?.department ?: "Other / Verify"),
+                employmentStatus = empStatus,
+                exitDate = exitDate,
                 rosterTier = cols.getOrNull(colTier)?.trim().takeIf { !it.isNullOrBlank() } ?: (existing?.rosterTier ?: "Official Master"),
                 onAf4c = af4c,
                 onCkpg = ckpg,
@@ -281,6 +402,8 @@ object CsvExporter {
                 val changed = existing.staffName != parsed.staffName ||
                     existing.designation != parsed.designation ||
                     existing.department != parsed.department ||
+                    existing.employmentStatus != parsed.employmentStatus ||
+                    existing.exitDate != parsed.exitDate ||
                     existing.rosterTier != parsed.rosterTier ||
                     existing.onAf4c != parsed.onAf4c ||
                     existing.onCkpg != parsed.onCkpg ||

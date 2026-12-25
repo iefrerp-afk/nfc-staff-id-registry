@@ -20,11 +20,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
@@ -71,10 +73,10 @@ fun DashboardScreen(
     onQuickEnrollNew: () -> Unit,
     onQuickFixMissing: () -> Unit,
     onOpenConflicts: () -> Unit,
-    onOpenHistoricalLedger: () -> Unit,
-    onOpenStaffAll: () -> Unit,
+    onOpenOffboarding: () -> Unit,
+    onOpenStaffActive: () -> Unit,
     onOpenStaffSynced: () -> Unit,
-    onDepartmentClick: (String) -> Unit
+    onDepartmentClick: (department: String, includeLeft: Boolean) -> Unit
 ) {
     var sopExpanded by remember { mutableStateOf(false) }
 
@@ -83,7 +85,7 @@ fun DashboardScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Flagship Institutional Header Banner
+        // 1. Institutional Header Banner
         item(key = "hero_banner") {
             Card(
                 shape = RoundedCornerShape(22.dp),
@@ -104,7 +106,7 @@ fun DashboardScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "CAMPUS BIOMETRIC REGISTRY",
+                                    text = "CAMPUS BIOMETRIC REGISTRY v2.2",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFF2C06B),
                                     letterSpacing = 1.2.sp
@@ -131,30 +133,87 @@ fun DashboardScreen(
                             }
                         }
                         Text(
-                            text = "IDs 1–524 frozen • Sequential new hires start at ID ${kpis.nextNewId} across 3 ZKTeco terminals",
+                            text = "${kpis.activeStaffCount} Active • ${kpis.totalLeftAndInactiveCount} Locked/Departed • Next Sequential ID: #${kpis.nextNewId}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.86f)
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }
             }
         }
 
-        // 2. Top KPI Grid (6 Live Room Metrics)
+        // 2. High-Visibility ADMIN SECURITY ALERT BANNER (shown whenever departed staff still have unrevoked Admin)
+        if (kpis.unrevokedAdminAlerts.isNotEmpty()) {
+            item(key = "admin_security_alert") {
+                Card(
+                    onClick = onOpenOffboarding,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = StatusCriticalRed),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(15.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.GppMaybe, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "URGENT ADMIN SECURITY ALERT (${kpis.unrevokedAdminAlerts.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+
+                        kpis.unrevokedAdminAlerts.forEach { alert ->
+                            Text(
+                                text = "• ID #${alert.personalNo} ${alert.name} — Admin on ${alert.adminMachines} (${alert.employmentStatus})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.22f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Verify a 2nd active Admin exists alongside ID 270 (Mr. Waqas Irshad) before revoking ID 316, then rotate device Comm Key. Tap to open Offboarding.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.95f),
+                                modifier = Modifier.padding(9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Updated v2.0 KPI Grid (6 Live Metrics)
         item(key = "kpi_grid") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     KpiTile(
-                        title = "Master Roster",
-                        value = kpis.masterCount.toString(),
-                        subtitle = "Active staff",
+                        title = "Active Staff",
+                        value = kpis.activeStaffCount.toString(),
+                        subtitle = "of ${kpis.totalMasterCount} in Staff Master",
                         accent = PrimaryNavy,
-                        onClick = onOpenStaffAll,
+                        onClick = onOpenStaffActive,
                         modifier = Modifier.weight(1f)
                     )
                     KpiTile(
-                        title = "Synced All 3",
-                        value = kpis.syncedAll3Count.toString(),
+                        title = "Synced All 3 Active",
+                        value = kpis.syncedAll3ActiveCount.toString(),
                         subtitle = "AF4C + CKPG + JYM",
                         accent = StatusSyncedGreen,
                         onClick = onOpenStaffSynced,
@@ -164,31 +223,63 @@ fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     KpiTile(
                         title = "Missing on Machines",
-                        value = kpis.missingCount.toString(),
-                        subtitle = "Action required",
-                        accent = StatusCriticalRed,
+                        value = kpis.missingActiveCount.toString(),
+                        subtitle = "Active staff to enroll",
+                        accent = StatusWarningAmber,
                         onClick = onQuickFixMissing,
                         modifier = Modifier.weight(1f)
                     )
-                    KpiTile(
-                        title = "Conflicts / Verify",
-                        value = kpis.blockedTotalCount.toString(),
-                        subtitle = "${kpis.overwrittenCount} overwritten • ${kpis.unresolvedConflictCount} open",
-                        accent = StatusWarningAmber,
+                    // P1 Urgent Overwrites — Red Card (IDs 11 & 155)
+                    Card(
                         onClick = onOpenConflicts,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (kpis.p1UrgentCount > 0) StatusCriticalRed.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(
+                            width = if (kpis.p1UrgentCount > 0) 1.5.dp else 1.dp,
+                            color = if (kpis.p1UrgentCount > 0) StatusCriticalRed.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                        ),
                         modifier = Modifier.weight(1f)
-                    )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "P1 Urgent Overwrites",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusCriticalRed,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = kpis.p1UrgentCount.toString(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusCriticalRed
+                            )
+                            Text(
+                                text = "IDs 11 & 155 • ${kpis.unresolvedConflictCount} open total",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     KpiTile(
-                        title = "Historical IDs",
-                        value = kpis.historicalCount.toString(),
-                        subtitle = "Complete 1–524 ledger",
-                        accent = SecondaryTeal,
-                        onClick = onOpenHistoricalLedger,
+                        title = "Recent Left / Offboard",
+                        value = kpis.recentLeftCount.toString(),
+                        subtitle = "${kpis.offboardingPendingCount} pending • ${kpis.totalLeftAndInactiveCount} locked",
+                        accent = StatusCriticalRed,
+                        onClick = onOpenOffboarding,
                         modifier = Modifier.weight(1f)
                     )
-                    // Prominent Green Next New ID Card
+                    // Green Next New ID Card
                     Card(
                         onClick = onQuickEnrollNew,
                         shape = RoundedCornerShape(18.dp),
@@ -224,7 +315,7 @@ fun DashboardScreen(
             }
         }
 
-        // 3. Quick Actions Row
+        // 4. Quick Actions Row
         item(key = "quick_actions") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -251,18 +342,18 @@ fun DashboardScreen(
                 OutlinedButton(
                     onClick = onQuickFixMissing,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, StatusCriticalRed.copy(alpha = 0.45f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusCriticalRed),
+                    border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusWarningAmber),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Build, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Fix Missing on Machines (${kpis.missingCount})")
+                    Text("Fix Missing on Machines (${kpis.missingActiveCount})")
                 }
             }
         }
 
-        // 4. Machine Fleet Summary Card (3 ZKTeco Terminals)
+        // 5. Machine Fleet Summary Card (Active Staff Enrollment across 3 Terminals)
         item(key = "fleet_summary") {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -275,14 +366,14 @@ fun DashboardScreen(
                         Icon(Icons.Default.Fingerprint, null, tint = PrimaryNavy)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Biometric Terminal Fleet (3 Machines)",
+                            text = "Biometric Terminal Fleet (Active Staff)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    val counts = listOf(kpis.af4cCount, kpis.ckpgCount, kpis.jymCount)
-                    val total = kpis.masterCount.coerceAtLeast(1)
+                    val counts = listOf(kpis.af4cActiveCount, kpis.ckpgActiveCount, kpis.jymActiveCount)
+                    val total = kpis.activeStaffCount.coerceAtLeast(1)
 
                     RegistryConstants.TERMINALS.forEachIndexed { idx, term ->
                         val enrolled = counts[idx]
@@ -306,15 +397,15 @@ fun DashboardScreen(
                                     )
                                 }
                                 Text(
-                                    text = "$enrolled / ${kpis.masterCount}",
+                                    text = "$enrolled / ${kpis.activeStaffCount}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (enrolled == kpis.masterCount) StatusSyncedGreen else StatusWarningAmber
+                                    color = if (enrolled == kpis.activeStaffCount) StatusSyncedGreen else StatusWarningAmber
                                 )
                             }
                             LinearProgressIndicator(
                                 progress = { progress },
-                                color = if (enrolled == kpis.masterCount) StatusSyncedGreen else SecondaryTeal,
+                                color = if (enrolled == kpis.activeStaffCount) StatusSyncedGreen else SecondaryTeal,
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -334,7 +425,7 @@ fun DashboardScreen(
                             Icon(Icons.Default.Info, null, tint = StatusFutureBlue, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Face Algo Note: Face templates from AF4C (Algo 7) must be enrolled directly on CKPG & JYM (Algo 12) under the matching Personal No.",
+                                text = "Face Algo Note: AF4C (Algo 7) faces cannot sync to CKPG/JYM (Algo 12); enroll faces directly on newer machines. CKPG & JYM (both Algo 12) can share templates bi-directionally.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -344,15 +435,16 @@ fun DashboardScreen(
             }
         }
 
-        // 5. Native Canvas Department Horizontal Bar Chart (19 Departments)
+        // 6. Active Staff Department Bar Chart (with toggle to include/exclude Left staff)
         item(key = "dept_chart") {
             DepartmentBarChartCard(
-                stats = kpis.departmentStats,
+                activeStats = kpis.activeDepartmentStats,
+                allStats = kpis.allDepartmentStats,
                 onDepartmentClick = onDepartmentClick
             )
         }
 
-        // 6. Collapsible 6-Step Standard Enrollment SOP
+        // 7. Collapsible 6-Step Enrollment & Offboarding SOP
         item(key = "sop_card") {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -368,17 +460,17 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.CheckCircle, null, tint = StatusSyncedGreen)
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "Standard Enrollment SOP (6 Steps)",
+                                    text = "Enrollment & Offboarding SOP (6 Steps)",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (sopExpanded) "Tap to collapse checklist" else "Tap to expand mandatory HR rules",
+                                    text = if (sopExpanded) "Tap to collapse checklist" else "525+ assignment, biometric wipe & ID lock rules",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -395,7 +487,7 @@ fun DashboardScreen(
                             modifier = Modifier.padding(top = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            RegistryConstants.STANDARD_ENROLLMENT_SOP.forEach { (title, desc) ->
+                            RegistryConstants.STANDARD_ENROLLMENT_AND_OFFBOARDING_SOP.forEach { (title, desc) ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +49,9 @@ import pk.edu.nfc.staffregistry.ui.components.PersonalIdBadge
 import pk.edu.nfc.staffregistry.ui.components.RegistrySearchBar
 import pk.edu.nfc.staffregistry.ui.components.StatusChipBadge
 import pk.edu.nfc.staffregistry.ui.components.TerminalStatusPill
+import pk.edu.nfc.staffregistry.ui.components.employmentStatusColor
 import pk.edu.nfc.staffregistry.ui.components.syncStatusColor
+import pk.edu.nfc.staffregistry.ui.theme.StatusCriticalRed
 import pk.edu.nfc.staffregistry.ui.theme.StatusFutureBlue
 
 private enum class StaffSortOption(val label: String) {
@@ -74,8 +75,10 @@ private val STAFF_FILTER_CHIPS = listOf(
 fun StaffListScreen(
     staffList: List<StaffMasterEntity>,
     historicalIds: List<HistoricalIdEntity>,
+    selectedEmploymentFilter: String,
     selectedDepartment: String,
     selectedFilterChip: String,
+    onEmploymentFilterChange: (String) -> Unit,
     onDepartmentChange: (String) -> Unit,
     onFilterChipChange: (String) -> Unit,
     onStaffClick: (Int) -> Unit
@@ -101,9 +104,28 @@ fun StaffListScreen(
         }
     }
 
-    val filtered = remember(staffList, debouncedQuery, selectedFilterChip, selectedDepartment, sortOption, adminRolesById) {
+    val activeCount = remember(staffList) { staffList.count { it.employmentStatus == RegistryConstants.EMP_ACTIVE } }
+    val leftTermCount = remember(staffList) { staffList.count { RegistryConstants.isDepartedEmploymentStatus(it.employmentStatus) } }
+    val longLeaveCount = remember(staffList) { staffList.count { it.employmentStatus == RegistryConstants.EMP_LONG_LEAVE } }
+
+    val empFilterOptions = remember(activeCount, leftTermCount, longLeaveCount, staffList.size) {
+        listOf(
+            RegistryConstants.EMP_ACTIVE to "Active ($activeCount)",
+            "LEFT_OR_TERMINATED" to "Left / Terminated ($leftTermCount)",
+            RegistryConstants.EMP_LONG_LEAVE to "On Long Leave ($longLeaveCount)",
+            "ALL" to "All (${staffList.size})"
+        )
+    }
+
+    val filtered = remember(staffList, debouncedQuery, selectedEmploymentFilter, selectedFilterChip, selectedDepartment, sortOption, adminRolesById) {
         val q = debouncedQuery.lowercase()
         val matching = staffList.filter { s ->
+            val empOk = when (selectedEmploymentFilter) {
+                RegistryConstants.EMP_ACTIVE -> s.employmentStatus == RegistryConstants.EMP_ACTIVE
+                "LEFT_OR_TERMINATED" -> RegistryConstants.isDepartedEmploymentStatus(s.employmentStatus)
+                RegistryConstants.EMP_LONG_LEAVE -> s.employmentStatus == RegistryConstants.EMP_LONG_LEAVE
+                else -> true
+            }
             val chipOk = when (selectedFilterChip) {
                 "Synced All 3" -> s.machineSyncStatus == RegistryConstants.SYNC_ALL_3
                 "Missing" -> s.onAf4c != "Yes" || s.onCkpg != "Yes" || s.onJym != "Yes"
@@ -119,8 +141,9 @@ fun StaffListScreen(
                 s.staffName.lowercase().contains(q) ||
                 s.designation.lowercase().contains(q) ||
                 s.department.lowercase().contains(q) ||
+                s.employmentStatus.lowercase().contains(q) ||
                 s.notes.lowercase().contains(q)
-            chipOk && deptOk && queryOk
+            empOk && chipOk && deptOk && queryOk
         }
         when (sortOption) {
             StaffSortOption.ID_ASC -> matching.sortedBy { it.personalNo }
@@ -135,10 +158,24 @@ fun StaffListScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Employment Status Filter Bar (Default: Active (270))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(empFilterOptions) { (key, label) ->
+                FilterChip(
+                    selected = selectedEmploymentFilter == key,
+                    onClick = { onEmploymentFilterChange(key) },
+                    label = { Text(label, fontWeight = if (selectedEmploymentFilter == key) FontWeight.Bold else FontWeight.Medium) }
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             RegistrySearchBar(
@@ -242,13 +279,15 @@ private fun StaffMasterCard(
     adminRole: String?,
     onClick: () -> Unit
 ) {
+    val isDeparted = RegistryConstants.isDepartedEmploymentStatus(staff.employmentStatus)
     val statusColor = syncStatusColor(staff.machineSyncStatus)
+    val empColor = employmentStatusColor(staff.employmentStatus)
 
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, if (isDeparted) StatusCriticalRed.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,7 +295,10 @@ private fun StaffMasterCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PersonalIdBadge(personalNo = staff.personalNo)
+                PersonalIdBadge(
+                    personalNo = staff.personalNo,
+                    accentColor = if (isDeparted) StatusCriticalRed else MaterialTheme.colorScheme.primary
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -273,13 +315,14 @@ private fun StaffMasterCard(
                             Icon(
                                 Icons.Default.AdminPanelSettings,
                                 contentDescription = "Admin: $adminRole",
-                                tint = StatusFutureBlue,
+                                tint = if (isDeparted && !staff.adminRevoked) StatusCriticalRed else StatusFutureBlue,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                     Text(
-                        text = staff.designation.ifBlank { "Staff" },
+                        text = staff.designation.ifBlank { "Staff" } +
+                            if (staff.exitDate.isNotBlank()) " • Exit: ${staff.exitDate}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -312,7 +355,11 @@ private fun StaffMasterCard(
                     TerminalStatusPill("CKPG", staff.onCkpg == "Yes")
                     TerminalStatusPill("JYM", staff.onJym == "Yes")
                 }
-                StatusChipBadge(text = staff.machineSyncStatus, color = statusColor)
+                if (staff.employmentStatus != RegistryConstants.EMP_ACTIVE) {
+                    StatusChipBadge(text = staff.employmentStatus, color = empColor)
+                } else {
+                    StatusChipBadge(text = staff.machineSyncStatus, color = statusColor)
+                }
             }
         }
     }

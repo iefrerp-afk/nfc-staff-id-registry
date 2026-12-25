@@ -171,13 +171,15 @@ fun StatusChipBadge(
 @Composable
 fun AdminShieldBadge(
     adminRole: String,
+    isUrgent: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val tint = if (isUrgent) StatusCriticalRed else StatusFutureBlue
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
-        color = StatusFutureBlue.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, StatusFutureBlue.copy(alpha = 0.38f))
+        color = tint.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.38f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -186,7 +188,7 @@ fun AdminShieldBadge(
             Icon(
                 Icons.Default.AdminPanelSettings,
                 contentDescription = "Admin",
-                tint = StatusFutureBlue,
+                tint = tint,
                 modifier = Modifier.size(13.dp)
             )
             Spacer(Modifier.width(3.dp))
@@ -194,7 +196,7 @@ fun AdminShieldBadge(
                 text = "Admin: $adminRole",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = StatusFutureBlue,
+                color = tint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -208,6 +210,17 @@ fun syncStatusColor(status: String): Color = when {
     status.contains("Missing", ignoreCase = true) -> StatusCriticalRed
     status.contains("Verify", ignoreCase = true) -> StatusWarningAmber
     status.contains("Other Active", ignoreCase = true) -> StatusFutureBlue
+    else -> StatusNeutralSlate
+}
+
+fun employmentStatusColor(status: String): Color = when {
+    status == RegistryConstants.EMP_ACTIVE -> StatusSyncedGreen
+    status == RegistryConstants.EMP_LEFT || status == RegistryConstants.EMP_TERMINATED -> StatusCriticalRed
+    status == RegistryConstants.EMP_LONG_LEAVE -> StatusWarningAmber
+    status.startsWith("Active (ID Overwritten)") -> StatusCriticalRed
+    status.startsWith("Left (Former") -> StatusWarningAmber
+    status.startsWith("Duplicate") -> StatusCriticalRed
+    status.startsWith("Verify") -> StatusWarningAmber
     else -> StatusNeutralSlate
 }
 
@@ -276,12 +289,12 @@ fun DropdownSelectorField(
 }
 
 @Composable
-fun SectionHeaderLabel(text: String, modifier: Modifier = Modifier) {
+fun SectionHeaderLabel(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = color,
         modifier = modifier
     )
 }

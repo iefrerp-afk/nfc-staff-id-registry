@@ -40,11 +40,20 @@ class AppPreferences(private val context: Context) {
         ThemeMode.fromStored(prefs[Keys.THEME_MODE])
     }
 
+    val seedVersionFlow: Flow<Int> = context.registryDataStore.data.map { prefs ->
+        prefs[Keys.SEED_VERSION] ?: if (prefs[Keys.IS_SEEDED] == true) 1 else 0
+    }
+
     suspend fun isSeeded(): Boolean {
         return context.registryDataStore.data.first()[Keys.IS_SEEDED] ?: false
     }
 
-    suspend fun markSeeded(version: Int = 1) {
+    suspend fun getSeedVersion(): Int {
+        val prefs = context.registryDataStore.data.first()
+        return prefs[Keys.SEED_VERSION] ?: if (prefs[Keys.IS_SEEDED] == true) 1 else 0
+    }
+
+    suspend fun markSeeded(version: Int) {
         context.registryDataStore.edit { prefs ->
             prefs[Keys.IS_SEEDED] = true
             prefs[Keys.SEED_VERSION] = version

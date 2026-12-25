@@ -19,6 +19,13 @@ import pk.edu.nfc.staffregistry.data.prefs.ThemeMode
 import pk.edu.nfc.staffregistry.data.seed.SeedLoader
 import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
 
+data class SeedSyncSummary(
+    val updatedStaff: Int,
+    val updatedHistorical: Int,
+    val updatedConflicts: Int,
+    val addedMissingSlots: Int
+)
+
 class StaffRegistryRepository(
     private val context: Context,
     private val db: StaffRegistryDatabase,
@@ -34,18 +41,24 @@ class StaffRegistryRepository(
     val newEnrollmentsFlow: Flow<List<NewEnrollmentEntity>> = newDao.observeAll()
     val blockedConflictsFlow: Flow<List<BlockedConflictEntity>> = conflictDao.observeAll()
     val themeModeFlow: Flow<ThemeMode> = prefs.themeModeFlow
+    val seedVersionFlow: Flow<Int> = prefs.seedVersionFlow
 
     fun observeStaffById(personalNo: Int): Flow<StaffMasterEntity?> = staffDao.observeById(personalNo)
     fun observeHistoricalById(personalNo: Int): Flow<HistoricalIdEntity?> = histDao.observeById(personalNo)
     fun observeRelatedConflicts(personalNo: Int): Flow<List<BlockedConflictEntity>> = conflictDao.observeRelatedTo(personalNo)
 
-    suspend fun ensureSeededOnFirstLaunch() = withContext(Dispatchers.IO) {
-        val alreadySeeded = prefs.isSeeded()
+    /**
+     * Runs once on startup:
+     * - Empty DB -> fresh v2.2 seed inside a single transaction.
+     * - Existing v1 DB (seedVersion < 2) -> non-destructive merge preserving all user edits & 525+ hires.
+     */
+    suspend fun ensureSeededOrUpgraded() = withContext(Dispatchers.IO) {
         val count = staffDao.count()
-        if (!alreadySeeded && count == 0) {
+        val currentSeedVer = prefs.getSeedVersion()
+        if (count == 0) {
             seedFromAssetsInternal()
-        } else if (!alreadySeeded && count > 0) {
-            prefs.markSeeded(1)
+        } else if (currentSeedVer < RegistryConstants.CURRENT_SEED_VERSION) {
+            syncLatestV22SeedKeepingEdits()
         }
     }
 
@@ -66,7 +79,123 @@ class StaffRegistryRepository(
             newDao.insertAll(parsed.newEnrollments)
             conflictDao.insertAll(parsed.blockedConflicts)
         }
-        prefs.markSeeded(1)
+        prefs.markSeeded(RegistryConstants.CURRENT_SEED_VERSION)
+    }
+
+    /**
+     * Non-Destructive Seed Sync (v2.2 Updater):
+     * - Updates priority & originalOwnerStatus on blocked_conflicts while preserving user isResolved flags.
+     * - Applies confirmed v2.2 updates (ID 179 & ID 316 -> Left, ID 146 -> Active, plus employmentStatus across all_historical_ids)
+     *   WITHOUT deleting any 525+ new hires, custom notes, terminal toggles, or offboarding checklist ticks.
+     */
+    suspend fun syncLatestV22SeedKeepingEdits(): SeedSyncSummary = withContext(Dispatchers.IO) {
+        val parsed = SeedLoader.loadFromAssets(context)
+        val now = System.currentTimeMillis()
+        var updStaff = 0
+        var updHist = 0
+        var updConflicts = 0
+        var addedSlots = 0
+
+        db.withTransaction {
+            // 1. Merge blocked_conflicts (preserve isResolved & resolvedAt)
+            val existingConflicts = conflictDao.getAllOnce().associateBy { it.id }
+            parsed.blockedConflicts.forEach { seedConflict ->
+                val prev = existingConflicts[seedConflict.id]
+                val merged = if (prev != null) {
+                    seedConflict.copy(
+                        isResolved = prev.isResolved,
+                        resolvedAt = prev.resolvedAt
+                    )
+                } else {
+                    seedConflict
+                }
+                conflictDao.upsert(merged)
+                updConflicts++
+            }
+
+            // 2. Merge staff_master (apply confirmed v2.2 Left/Active updates; keep user notes, ticks & 525+ hires)
+            val existingStaff = staffDao.getAllOnce().associateBy { it.personalNo }
+            parsed.staffMaster.forEach { seedRow ->
+                val prev = existingStaff[seedRow.personalNo]
+                if (prev == null) {
+                    staffDao.upsert(seedRow)
+                    updStaff++
+                } else {
+                    val resolvedEmpStatus = when (seedRow.personalNo) {
+                        in RegistryConstants.CONFIRMED_V22_LEFT_IDS -> {
+                            if (prev.employmentStatus == RegistryConstants.EMP_TERMINATED) prev.employmentStatus else RegistryConstants.EMP_LEFT
+                        }
+                        in RegistryConstants.CONFIRMED_V22_ACTIVE_IDS -> RegistryConstants.EMP_ACTIVE
+                        else -> prev.employmentStatus.ifBlank { seedRow.employmentStatus }
+                    }
+                    val resolvedNotes = if (prev.notes.isBlank() && seedRow.notes.isNotBlank()) {
+                        seedRow.notes
+                    } else {
+                        prev.notes
+                    }
+                    val merged = prev.copy(
+                        employmentStatus = resolvedEmpStatus,
+                        exitDate = prev.exitDate.ifBlank { seedRow.exitDate },
+                        notes = resolvedNotes,
+                        updatedAt = now
+                    )
+                    if (merged != prev) {
+                        staffDao.upsert(merged)
+                        updStaff++
+                    }
+                }
+            }
+
+            // 3. Merge all_historical_ids (apply v2.2 employmentStatus & guidance; preserve user machine states for active staff)
+            val existingHist = histDao.getAllOnce().associateBy { it.personalNo }
+            val latestMasterById = staffDao.getAllOnce().associateBy { it.personalNo }
+            parsed.historicalIds.forEach { seedHist ->
+                val prev = existingHist[seedHist.personalNo]
+                val masterRow = latestMasterById[seedHist.personalNo]
+                val merged = if (prev == null) {
+                    seedHist
+                } else {
+                    val empStatus = when {
+                        masterRow != null && RegistryConstants.isDepartedEmploymentStatus(masterRow.employmentStatus) -> "Left / Inactive"
+                        seedHist.personalNo in RegistryConstants.CONFIRMED_V22_ACTIVE_IDS -> RegistryConstants.EMP_ACTIVE
+                        else -> seedHist.employmentStatus
+                    }
+                    prev.copy(
+                        employmentStatus = empStatus,
+                        exitDate = prev.exitDate.ifBlank { masterRow?.exitDate ?: seedHist.exitDate },
+                        registryStatus = if (seedHist.personalNo in RegistryConstants.CONFIRMED_V22_LEFT_IDS) {
+                            seedHist.registryStatus
+                        } else {
+                            prev.registryStatus
+                        },
+                        guidance = if (seedHist.personalNo in RegistryConstants.CONFIRMED_V22_LEFT_IDS) {
+                            seedHist.guidance
+                        } else {
+                            prev.guidance.ifBlank { seedHist.guidance }
+                        }
+                    )
+                }
+                histDao.upsert(merged)
+                updHist++
+            }
+
+            // 4. Preserve ALL existing 525+ new hires; only insert missing reserved slots
+            val existingSlotIds = newDao.getAllOnce().map { it.personalNo }.toSet()
+            parsed.newEnrollments.forEach { slot ->
+                if (slot.personalNo !in existingSlotIds) {
+                    newDao.upsert(slot)
+                    addedSlots++
+                }
+            }
+        }
+
+        prefs.markSeeded(RegistryConstants.CURRENT_SEED_VERSION)
+        SeedSyncSummary(
+            updatedStaff = updStaff,
+            updatedHistorical = updHist,
+            updatedConflicts = updConflicts,
+            addedMissingSlots = addedSlots
+        )
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -88,6 +217,8 @@ class StaffRegistryRepository(
             staffName = updated.staffName.trim(),
             designation = updated.designation.trim(),
             department = updated.department.trim(),
+            employmentStatus = updated.employmentStatus.ifBlank { RegistryConstants.EMP_ACTIVE },
+            exitDate = updated.exitDate.trim(),
             notes = updated.notes.trim(),
             machineSyncStatus = recomputed,
             updatedAt = System.currentTimeMillis()
@@ -96,6 +227,44 @@ class StaffRegistryRepository(
             staffDao.upsert(finalStaff)
             val existingHist = histDao.getById(finalStaff.personalNo)
             histDao.upsert(RegistryBusinessRules.syncHistoricalWithMaster(existingHist, finalStaff))
+        }
+    }
+
+    suspend fun offboardStaffMember(
+        personalNo: Int,
+        newStatus: String,
+        exitDate: String
+    ) = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val current = staffDao.getById(personalNo) ?: return@withTransaction
+            val updated = current.copy(
+                employmentStatus = newStatus,
+                exitDate = exitDate.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+            staffDao.upsert(updated)
+            val existingHist = histDao.getById(personalNo)
+            histDao.upsert(RegistryBusinessRules.syncHistoricalWithMaster(existingHist, updated))
+        }
+    }
+
+    suspend fun updateOffboardingChecklist(
+        personalNo: Int,
+        wipedAf4c: Boolean? = null,
+        wipedCkpg: Boolean? = null,
+        wipedJym: Boolean? = null,
+        adminRevoked: Boolean? = null
+    ) = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val current = staffDao.getById(personalNo) ?: return@withTransaction
+            val updated = current.copy(
+                biometricsWipedAf4c = wipedAf4c ?: current.biometricsWipedAf4c,
+                biometricsWipedCkpg = wipedCkpg ?: current.biometricsWipedCkpg,
+                biometricsWipedJym = wipedJym ?: current.biometricsWipedJym,
+                adminRevoked = adminRevoked ?: current.adminRevoked,
+                updatedAt = System.currentTimeMillis()
+            )
+            staffDao.upsert(updated)
         }
     }
 
@@ -214,7 +383,9 @@ class StaffRegistryRepository(
                     onJym = jym,
                     machineSyncStatus = syncStatus,
                     notes = hire.remarks.ifBlank { "Enrolled via 525+ registry (${hire.joiningDate})" },
-                    updatedAt = now
+                    updatedAt = now,
+                    employmentStatus = RegistryConstants.EMP_ACTIVE,
+                    exitDate = ""
                 )
                 staffDao.upsert(masterEntity)
 
@@ -239,7 +410,9 @@ class StaffRegistryRepository(
                         "Keep ID synced across all 3 machines"
                     } else {
                         "Complete biometric enrollment on pending terminal(s)"
-                    }
+                    },
+                    employmentStatus = RegistryConstants.EMP_ACTIVE,
+                    exitDate = ""
                 )
                 histDao.upsert(histEntity)
 
@@ -290,7 +463,7 @@ class StaffRegistryRepository(
             newDao.insertAll(entities.newEnrollments)
             conflictDao.insertAll(entities.blockedConflicts)
         }
-        prefs.markSeeded(1)
+        prefs.markSeeded(RegistryConstants.CURRENT_SEED_VERSION)
     }
 
     suspend fun applyStaffImport(rows: List<ImportedStaffRow>): Pair<Int, Int> = withContext(Dispatchers.IO) {
@@ -313,7 +486,13 @@ class StaffRegistryRepository(
                     onJym = r.onJym,
                     machineSyncStatus = r.machineSyncStatus,
                     notes = r.notes,
-                    updatedAt = now
+                    updatedAt = now,
+                    employmentStatus = r.employmentStatus,
+                    exitDate = r.exitDate,
+                    biometricsWipedAf4c = existing?.biometricsWipedAf4c ?: false,
+                    biometricsWipedCkpg = existing?.biometricsWipedCkpg ?: false,
+                    biometricsWipedJym = existing?.biometricsWipedJym ?: false,
+                    adminRevoked = existing?.adminRevoked ?: false
                 )
                 staffDao.upsert(entity)
                 val existingHist = histDao.getById(r.personalNo)

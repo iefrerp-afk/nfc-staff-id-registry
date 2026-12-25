@@ -89,7 +89,6 @@ object DuplicateNameMatcher {
                 if (normTarget.length < 2) continue
                 val targetTokens = coreTokens(name)
 
-                // 1. Exact or substring match
                 if (normTarget == normQuery) {
                     bestScore = 1.0
                     bestReason = "Exact name match"
@@ -102,7 +101,6 @@ object DuplicateNameMatcher {
                     }
                 }
 
-                // 2. Token overlap + fuzzy token match
                 if (targetTokens.isNotEmpty()) {
                     var matchedTokens = 0.0
                     for (qt in queryTokens) {
@@ -133,7 +131,6 @@ object DuplicateNameMatcher {
                     }
                 }
 
-                // 3. Full-string Levenshtein similarity (catches spelling variants like Ashan vs Aashan, Dawood vs Daud)
                 val fullSim = similarity(queryTokens.joinToString(" "), targetTokens.joinToString(" "))
                 if (fullSim >= 0.76 && fullSim > bestScore) {
                     bestScore = fullSim
@@ -157,12 +154,17 @@ object DuplicateNameMatcher {
         }
 
         staffMaster.forEach { s ->
+            val st = if (s.employmentStatus != RegistryConstants.EMP_ACTIVE) {
+                "${s.employmentStatus} • ${s.machineSyncStatus}"
+            } else {
+                s.machineSyncStatus
+            }
             evaluate(
                 personalNo = s.personalNo,
                 primaryName = s.staffName,
                 alternateNames = emptyList(),
                 department = s.department,
-                status = s.machineSyncStatus
+                status = st
             )
         }
 
@@ -172,7 +174,7 @@ object DuplicateNameMatcher {
                 primaryName = h.recommendedCleanName,
                 alternateNames = listOf(h.af4cName, h.ckpgName, h.jymName, h.octNovPdfName),
                 department = h.department,
-                status = h.registryStatus
+                status = "${h.employmentStatus} • ${h.registryStatus}"
             )
         }
 

@@ -3,6 +3,7 @@ package pk.edu.nfc.staffregistry.data.local
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import pk.edu.nfc.staffregistry.data.RegistryConstants
 
 @Entity(
     tableName = "staff_master",
@@ -10,7 +11,8 @@ import androidx.room.PrimaryKey
         Index(value = ["department"]),
         Index(value = ["staffName"]),
         Index(value = ["rosterTier"]),
-        Index(value = ["machineSyncStatus"])
+        Index(value = ["machineSyncStatus"]),
+        Index(value = ["employmentStatus"])
     ]
 )
 data class StaffMasterEntity(
@@ -25,7 +27,13 @@ data class StaffMasterEntity(
     val onJym: String,
     val machineSyncStatus: String,
     val notes: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val employmentStatus: String = RegistryConstants.EMP_ACTIVE,
+    val exitDate: String = "",
+    val biometricsWipedAf4c: Boolean = false,
+    val biometricsWipedCkpg: Boolean = false,
+    val biometricsWipedJym: Boolean = false,
+    val adminRevoked: Boolean = false
 )
 
 @Entity(
@@ -48,7 +56,9 @@ data class HistoricalIdEntity(
     val octNovPdfName: String,
     val octNovDays: Int,
     val adminRole: String,
-    val guidance: String
+    val guidance: String,
+    val employmentStatus: String = RegistryConstants.EMP_ACTIVE,
+    val exitDate: String = ""
 )
 
 @Entity(
@@ -91,5 +101,7 @@ data class BlockedConflictEntity(
     val department: String,
     val ruleAction: String,
     val isResolved: Boolean = false,
-    val resolvedAt: Long? = null
+    val resolvedAt: Long? = null,
+    val priority: String = RegistryConstants.PRIORITY_P3,
+    val originalOwnerStatus: String = ""
 )

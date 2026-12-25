@@ -14,9 +14,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -30,16 +35,15 @@ import pk.edu.nfc.staffregistry.ui.theme.SecondaryTeal
 import pk.edu.nfc.staffregistry.ui.theme.StatusWarningAmber
 import pk.edu.nfc.staffregistry.ui.viewmodel.DepartmentStat
 
-/**
- * Native Jetpack Compose Canvas horizontal bar chart for all 19 departments sorted descending.
- * Tapping any department bar navigates straight to the Staff tab filtered to that department.
- */
 @Composable
 fun DepartmentBarChartCard(
-    stats: List<DepartmentStat>,
-    onDepartmentClick: (String) -> Unit,
+    activeStats: List<DepartmentStat>,
+    allStats: List<DepartmentStat>,
+    onDepartmentClick: (department: String, includeLeft: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var includeLeft by remember { mutableStateOf(false) }
+    val stats = if (includeLeft) allStats else activeStats
     val maxCount = (stats.maxOfOrNull { it.totalCount } ?: 1).coerceAtLeast(1)
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val primaryBarColor = PrimaryNavy
@@ -61,18 +65,23 @@ fun DepartmentBarChartCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Staff Headcount by Department",
+                        text = if (includeLeft) "All Staff by Department" else "Active Staff by Department",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "All ${stats.size} departments • Tap any bar to filter roster",
+                        text = "${stats.size} departments • Tap any bar to filter",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                FilterChip(
+                    selected = includeLeft,
+                    onClick = { includeLeft = !includeLeft },
+                    label = { Text(if (includeLeft) "Incl. Left" else "Active Only", style = MaterialTheme.typography.labelSmall) }
+                )
             }
 
             Spacer(Modifier.height(2.dp))
@@ -85,7 +94,7 @@ fun DepartmentBarChartCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onDepartmentClick(stat.department) }
+                        .clickable { onDepartmentClick(stat.department, includeLeft) }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

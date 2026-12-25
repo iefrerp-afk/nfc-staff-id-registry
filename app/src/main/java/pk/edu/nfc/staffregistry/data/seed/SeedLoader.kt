@@ -8,6 +8,7 @@ import pk.edu.nfc.staffregistry.data.local.NewEnrollmentEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 
 data class ParsedSeedData(
+    val seedVersion: Int,
     val staffMaster: List<StaffMasterEntity>,
     val historicalIds: List<HistoricalIdEntity>,
     val newEnrollments: List<NewEnrollmentEntity>,
@@ -20,10 +21,10 @@ object SeedLoader {
         isLenient = true
     }
 
-    fun loadFromAssets(context: Context, nowMs: Long = System.currentTimeMillis()): ParsedSeedData {
-        val raw = context.assets.open("seed_registry.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    fun parseRawJson(raw: String, nowMs: Long = System.currentTimeMillis()): ParsedSeedData {
         val payload = json.decodeFromString<SeedRegistryPayload>(raw)
         return ParsedSeedData(
+            seedVersion = payload.seedVersion,
             staffMaster = payload.staffMaster.map {
                 StaffMasterEntity(
                     personalNo = it.personalNo,
@@ -37,7 +38,13 @@ object SeedLoader {
                     onJym = it.onJym,
                     machineSyncStatus = it.machineSyncStatus,
                     notes = it.notes,
-                    updatedAt = nowMs
+                    updatedAt = nowMs,
+                    employmentStatus = it.employmentStatus,
+                    exitDate = it.exitDate,
+                    biometricsWipedAf4c = it.biometricsWipedAf4c,
+                    biometricsWipedCkpg = it.biometricsWipedCkpg,
+                    biometricsWipedJym = it.biometricsWipedJym,
+                    adminRevoked = it.adminRevoked
                 )
             },
             historicalIds = payload.historicalIds.map {
@@ -53,7 +60,9 @@ object SeedLoader {
                     octNovPdfName = it.octNovPdfName,
                     octNovDays = it.octNovDays,
                     adminRole = it.adminRole,
-                    guidance = it.guidance
+                    guidance = it.guidance,
+                    employmentStatus = it.employmentStatus,
+                    exitDate = it.exitDate
                 )
             },
             newEnrollments = payload.newEnrollments.map {
@@ -83,9 +92,16 @@ object SeedLoader {
                     department = it.department,
                     ruleAction = it.ruleAction,
                     isResolved = it.isResolved,
-                    resolvedAt = it.resolvedAt
+                    resolvedAt = it.resolvedAt,
+                    priority = it.priority,
+                    originalOwnerStatus = it.originalOwnerStatus
                 )
             }
         )
+    }
+
+    fun loadFromAssets(context: Context, nowMs: Long = System.currentTimeMillis()): ParsedSeedData {
+        val raw = context.assets.open("seed_registry.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return parseRawJson(raw, nowMs)
     }
 }

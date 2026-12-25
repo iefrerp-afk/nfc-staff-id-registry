@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -61,23 +62,23 @@ import pk.edu.nfc.staffregistry.ui.components.DropdownSelectorField
 import pk.edu.nfc.staffregistry.ui.components.PersonalIdBadge
 import pk.edu.nfc.staffregistry.ui.components.RegistrySearchBar
 import pk.edu.nfc.staffregistry.ui.components.StatusChipBadge
+import pk.edu.nfc.staffregistry.ui.components.employmentStatusColor
 import pk.edu.nfc.staffregistry.ui.components.syncStatusColor
 import pk.edu.nfc.staffregistry.ui.theme.StatusCriticalRed
 import pk.edu.nfc.staffregistry.ui.theme.StatusSyncedGreen
 import pk.edu.nfc.staffregistry.ui.theme.StatusWarningAmber
 
-private data class StatusFilterDef(val shortLabel: String, val exactStatus: String?)
+private data class EmpFilterDef(val shortLabel: String, val exactEmpStatus: String?)
 
-private val HISTORICAL_STATUS_FILTERS = listOf(
-    StatusFilterDef("All", null),
-    StatusFilterDef("Official Active", "Official Active (Synced All 3)"),
-    StatusFilterDef("Missing", "Official — Missing on Machine(s)"),
-    StatusFilterDef("Other Active", "Other Active Staff"),
-    StatusFilterDef("Duplicate", "DUPLICATE Low ID — DO NOT USE"),
-    StatusFilterDef("Overwritten", "OVERWRITTEN Conflict — Fix First"),
-    StatusFilterDef("Verify", "Verify Owner"),
-    StatusFilterDef("Inactive", "Inactive / Former — Do Not Reuse"),
-    StatusFilterDef("Empty Slot", "Empty / Numeric Slot — Reserved")
+private val HISTORICAL_EMP_FILTERS = listOf(
+    EmpFilterDef("All (451)", null),
+    EmpFilterDef("Active", "Active"),
+    EmpFilterDef("Left / Inactive", "Left / Inactive"),
+    EmpFilterDef("Left (Former Owner)", "Left (Former Owner)"),
+    EmpFilterDef("Active (Overwritten)", "Active (ID Overwritten)"),
+    EmpFilterDef("Duplicate Slot", "Duplicate Slot"),
+    EmpFilterDef("Unused Slot", "Unused Slot"),
+    EmpFilterDef("Verify", "Verify (Former vs New)")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,12 +87,13 @@ fun HistoricalLedgerScreen(
     historicalIds: List<HistoricalIdEntity>,
     staffMaster: List<StaffMasterEntity>,
     blockedConflicts: List<BlockedConflictEntity>,
+    nextAvailableId: Int,
     focusedId: Int?,
     onClearFocusedId: () -> Unit,
     onOpenInStaffMaster: (Int) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var selectedStatus by remember { mutableStateOf<String?>(null) }
+    var selectedEmpStatus by remember { mutableStateOf<String?>(null) }
     var selectedDepartment by remember { mutableStateOf("All Departments") }
     var sortDescending by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<HistoricalIdEntity?>(null) }
@@ -113,14 +115,15 @@ fun HistoricalLedgerScreen(
         listOf("All Departments") + historicalIds.map { it.department }.filter { it.isNotBlank() }.distinct().sorted()
     }
 
-    val filtered = remember(historicalIds, query, selectedStatus, selectedDepartment, sortDescending) {
+    val filtered = remember(historicalIds, query, selectedEmpStatus, selectedDepartment, sortDescending) {
         val q = query.trim().lowercase()
         val list = historicalIds.filter { h ->
-            val stOk = selectedStatus == null || h.registryStatus == selectedStatus
+            val stOk = selectedEmpStatus == null || h.employmentStatus == selectedEmpStatus
             val dOk = selectedDepartment == "All Departments" || h.department == selectedDepartment
             val qOk = q.isEmpty() ||
                 h.personalNo.toString().contains(q) ||
                 h.recommendedCleanName.lowercase().contains(q) ||
+                h.employmentStatus.lowercase().contains(q) ||
                 h.af4cName.lowercase().contains(q) ||
                 h.ckpgName.lowercase().contains(q) ||
                 h.jymName.lowercase().contains(q) ||
@@ -142,7 +145,7 @@ fun HistoricalLedgerScreen(
             RegistrySearchBar(
                 query = query,
                 onQueryChange = { query = it },
-                placeholder = "Search ID, clean name, machine names, PDF, guidance..."
+                placeholder = "Search ID, clean name, status, machine names, PDF..."
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -168,14 +171,15 @@ fun HistoricalLedgerScreen(
             }
         }
 
+        // Employment Status Filter Chips
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(HISTORICAL_STATUS_FILTERS) { def ->
+            items(HISTORICAL_EMP_FILTERS) { def ->
                 FilterChip(
-                    selected = selectedStatus == def.exactStatus,
-                    onClick = { selectedStatus = def.exactStatus },
+                    selected = selectedEmpStatus == def.exactEmpStatus,
+                    onClick = { selectedEmpStatus = def.exactEmpStatus },
                     label = { Text(def.shortLabel) }
                 )
             }
@@ -213,6 +217,7 @@ fun HistoricalLedgerScreen(
         HistoricalIdDetailSheet(
             item = item,
             conflict = conflict,
+            nextAvailableId = nextAvailableId,
             isInStaffMaster = item.personalNo in masterIds,
             onDismiss = { selectedItem = null },
             onJumpToOfficialId = { officialId ->
@@ -233,10 +238,7 @@ fun HistoricalLedgerScreen(
 }
 
 private fun namesDiffer(af4c: String, other: String): Boolean {
-    val a = af4c.trim().lowercase()
-    val b = other.trim().lowercase()
-    if (a == b) return false
-    return true
+    return af4c.trim().lowercase() != other.trim().lowercase()
 }
 
 @Composable
@@ -244,6 +246,7 @@ private fun HistoricalIdCard(
     item: HistoricalIdEntity,
     onClick: () -> Unit
 ) {
+    val empColor = employmentStatusColor(item.employmentStatus)
     val accent = syncStatusColor(item.registryStatus)
     val af4cDiffCkpg = namesDiffer(item.af4cName, item.ckpgName)
     val af4cDiffJym = namesDiffer(item.af4cName, item.jymName)
@@ -258,7 +261,7 @@ private fun HistoricalIdCard(
     ) {
         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                PersonalIdBadge(personalNo = item.personalNo, accentColor = accent)
+                PersonalIdBadge(personalNo = item.personalNo, accentColor = empColor)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -269,13 +272,16 @@ private fun HistoricalIdCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${item.department} • ${item.designation}",
+                        text = "${item.department} • ${item.designation}" +
+                            if (item.exitDate.isNotBlank()) " • Exit: ${item.exitDate}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(6.dp))
+                StatusChipBadge(text = item.employmentStatus, color = empColor)
             }
 
             Row(
@@ -286,11 +292,13 @@ private fun HistoricalIdCard(
                 StatusChipBadge(text = item.registryStatus, color = accent, modifier = Modifier.weight(1f, fill = false))
                 if (item.adminRole.isNotBlank() && item.adminRole != "User") {
                     Spacer(Modifier.width(6.dp))
-                    AdminShieldBadge(adminRole = item.adminRole)
+                    AdminShieldBadge(
+                        adminRole = item.adminRole,
+                        isUrgent = RegistryConstants.isDepartedEmploymentStatus(item.employmentStatus)
+                    )
                 }
             }
 
-            // 3 compact comparison indicators highlighting AF4C vs CKPG/JYM differences
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -347,6 +355,7 @@ private fun MachineNameMiniChip(
 private fun HistoricalIdDetailSheet(
     item: HistoricalIdEntity,
     conflict: BlockedConflictEntity?,
+    nextAvailableId: Int,
     isInStaffMaster: Boolean,
     onDismiss: () -> Unit,
     onJumpToOfficialId: (Int) -> Unit,
@@ -354,6 +363,8 @@ private fun HistoricalIdDetailSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isBlockedConflict = item.registryStatus.startsWith("DUPLICATE") || item.registryStatus.startsWith("OVERWRITTEN")
+    val isDepartedOrLocked = RegistryConstants.isDepartedEmploymentStatus(item.employmentStatus) ||
+        item.employmentStatus == "Unused Slot" || item.employmentStatus == "Duplicate Slot"
     val notableAdmin = RegistryConstants.NOTABLE_ADMINS[item.personalNo]
 
     ModalBottomSheet(
@@ -374,19 +385,46 @@ private fun HistoricalIdDetailSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PersonalIdBadge(personalNo = item.personalNo, accentColor = syncStatusColor(item.registryStatus))
-                StatusChipBadge(text = item.registryStatus, color = syncStatusColor(item.registryStatus))
+                PersonalIdBadge(personalNo = item.personalNo, accentColor = employmentStatusColor(item.employmentStatus))
+                StatusChipBadge(text = item.employmentStatus, color = employmentStatusColor(item.employmentStatus))
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(item.recommendedCleanName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("${item.department} • ${item.designation}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "Registry Status: ${item.registryStatus}" +
+                        if (item.exitDate.isNotBlank()) " • Exit Date: ${item.exitDate}" else "",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = syncStatusColor(item.registryStatus)
+                )
             }
 
             if (item.adminRole.isNotBlank() && item.adminRole != "User") {
-                AdminShieldBadge(adminRole = item.adminRole)
+                AdminShieldBadge(adminRole = item.adminRole, isUrgent = isDepartedOrLocked)
                 if (notableAdmin?.reviewWarning != null) {
-                    Text(notableAdmin.reviewWarning, style = MaterialTheme.typography.bodySmall, color = StatusWarningAmber)
+                    Text(notableAdmin.reviewWarning, style = MaterialTheme.typography.bodySmall, color = StatusCriticalRed, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // Clear ID Lock Badge for Departed / Inactive / Unused Legacy Slots
+            if (isDepartedOrLocked) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StatusWarningAmber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, StatusWarningAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Lock, null, tint = StatusWarningAmber, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "ID Locked — Never Reuse Departed Staff IDs; Assign $nextAvailableId+ for new hires.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = StatusWarningAmber
+                        )
+                    }
                 }
             }
 
@@ -403,7 +441,7 @@ private fun HistoricalIdDetailSheet(
                             Icon(Icons.Default.WarningAmber, null, tint = StatusCriticalRed)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "DO NOT USE / CONFLICT ON AF4C",
+                                text = conflict?.priority ?: "DO NOT USE / CONFLICT ON AF4C",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = StatusCriticalRed
@@ -430,7 +468,7 @@ private fun HistoricalIdDetailSheet(
                 }
             }
 
-            // Side-by-Side Terminal & Archive Comparison Table
+            // Side-by-Side Comparison Table
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -452,7 +490,6 @@ private fun HistoricalIdDetailSheet(
                 }
             }
 
-            // Action Guidance Callout
             if (item.guidance.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),

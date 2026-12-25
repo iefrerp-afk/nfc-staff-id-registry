@@ -1,4 +1,3 @@
-@rem Gradle startup script for Windows (Gradle 8.9)
 @if "%DEBUG%"=="" @echo off
 setlocal
 set DIRNAME=%~dp0

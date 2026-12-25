@@ -3,15 +3,17 @@ package pk.edu.nfc.staffregistry.data.export
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import pk.edu.nfc.staffregistry.data.RegistryConstants
 import pk.edu.nfc.staffregistry.data.local.BlockedConflictEntity
 import pk.edu.nfc.staffregistry.data.local.HistoricalIdEntity
 import pk.edu.nfc.staffregistry.data.local.NewEnrollmentEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
+import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
 
 @Serializable
 data class FullBackupPayload(
     val app: String = "NfcStaffIdRegistry",
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAt: Long,
     val staffMaster: List<BackupStaffMaster>,
     val historicalIds: List<BackupHistoricalId>,
@@ -32,7 +34,14 @@ data class BackupStaffMaster(
     val onJym: String,
     val machineSyncStatus: String,
     val notes: String = "",
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    // v2 fields with safe defaults so v1 JSON backups deserialize seamlessly
+    val employmentStatus: String = RegistryConstants.EMP_ACTIVE,
+    val exitDate: String = "",
+    val biometricsWipedAf4c: Boolean = false,
+    val biometricsWipedCkpg: Boolean = false,
+    val biometricsWipedJym: Boolean = false,
+    val adminRevoked: Boolean = false
 )
 
 @Serializable
@@ -48,7 +57,10 @@ data class BackupHistoricalId(
     val octNovPdfName: String = "",
     val octNovDays: Int = 0,
     val adminRole: String = "User",
-    val guidance: String = ""
+    val guidance: String = "",
+    // v2 fields with safe defaults for v1 JSON backups
+    val employmentStatus: String = RegistryConstants.EMP_ACTIVE,
+    val exitDate: String = ""
 )
 
 @Serializable
@@ -78,12 +90,18 @@ data class BackupBlockedConflict(
     val department: String,
     val ruleAction: String,
     val isResolved: Boolean = false,
-    val resolvedAt: Long? = null
+    val resolvedAt: Long? = null,
+    // v2 fields with safe defaults for v1 JSON backups
+    val priority: String = "",
+    val originalOwnerStatus: String = ""
 )
 
 data class BackupPreview(
     val payload: FullBackupPayload,
+    val sourceSchemaVersion: Int,
     val staffMasterCount: Int,
+    val activeStaffCount: Int,
+    val departedStaffCount: Int,
     val historicalCount: Int,
     val filledNewHiresCount: Int,
     val totalSlotsCount: Int,
@@ -106,6 +124,7 @@ object BackupJsonCodec {
         exportedAt: Long = System.currentTimeMillis()
     ): String {
         val payload = FullBackupPayload(
+            schemaVersion = 2,
             exportedAt = exportedAt,
             staffMaster = staffMaster.map {
                 BackupStaffMaster(
@@ -120,7 +139,13 @@ object BackupJsonCodec {
                     onJym = it.onJym,
                     machineSyncStatus = it.machineSyncStatus,
                     notes = it.notes,
-                    updatedAt = it.updatedAt
+                    updatedAt = it.updatedAt,
+                    employmentStatus = it.employmentStatus,
+                    exitDate = it.exitDate,
+                    biometricsWipedAf4c = it.biometricsWipedAf4c,
+                    biometricsWipedCkpg = it.biometricsWipedCkpg,
+                    biometricsWipedJym = it.biometricsWipedJym,
+                    adminRevoked = it.adminRevoked
                 )
             },
             historicalIds = historicalIds.map {
@@ -136,7 +161,9 @@ object BackupJsonCodec {
                     octNovPdfName = it.octNovPdfName,
                     octNovDays = it.octNovDays,
                     adminRole = it.adminRole,
-                    guidance = it.guidance
+                    guidance = it.guidance,
+                    employmentStatus = it.employmentStatus,
+                    exitDate = it.exitDate
                 )
             },
             newEnrollments = newEnrollments.map {
@@ -166,7 +193,9 @@ object BackupJsonCodec {
                     department = it.department,
                     ruleAction = it.ruleAction,
                     isResolved = it.isResolved,
-                    resolvedAt = it.resolvedAt
+                    resolvedAt = it.resolvedAt,
+                    priority = it.priority,
+                    originalOwnerStatus = it.originalOwnerStatus
                 )
             }
         )
@@ -178,9 +207,14 @@ object BackupJsonCodec {
         if (payload.app != "NfcStaffIdRegistry") {
             error("Invalid backup file: not an NFC Staff ID Registry JSON backup.")
         }
+        val activeCount = payload.staffMaster.count { it.employmentStatus == RegistryConstants.EMP_ACTIVE }
+        val departedCount = payload.staffMaster.count { RegistryConstants.isDepartedEmploymentStatus(it.employmentStatus) }
         BackupPreview(
             payload = payload,
+            sourceSchemaVersion = payload.schemaVersion,
             staffMasterCount = payload.staffMaster.size,
+            activeStaffCount = activeCount,
+            departedStaffCount = departedCount,
             historicalCount = payload.historicalIds.size,
             filledNewHiresCount = payload.newEnrollments.count { it.fullStaffName.isNotBlank() },
             totalSlotsCount = payload.newEnrollments.size,
@@ -204,7 +238,13 @@ object BackupJsonCodec {
                     onJym = it.onJym,
                     machineSyncStatus = it.machineSyncStatus,
                     notes = it.notes,
-                    updatedAt = if (it.updatedAt > 0L) it.updatedAt else nowMs
+                    updatedAt = if (it.updatedAt > 0L) it.updatedAt else nowMs,
+                    employmentStatus = it.employmentStatus.ifBlank { RegistryConstants.EMP_ACTIVE },
+                    exitDate = it.exitDate,
+                    biometricsWipedAf4c = it.biometricsWipedAf4c,
+                    biometricsWipedCkpg = it.biometricsWipedCkpg,
+                    biometricsWipedJym = it.biometricsWipedJym,
+                    adminRevoked = it.adminRevoked
                 )
             },
             historicalIds = payload.historicalIds.map {
@@ -220,7 +260,9 @@ object BackupJsonCodec {
                     octNovPdfName = it.octNovPdfName,
                     octNovDays = it.octNovDays,
                     adminRole = it.adminRole,
-                    guidance = it.guidance
+                    guidance = it.guidance,
+                    employmentStatus = it.employmentStatus.ifBlank { RegistryConstants.EMP_ACTIVE },
+                    exitDate = it.exitDate
                 )
             },
             newEnrollments = payload.newEnrollments.map {
@@ -250,7 +292,9 @@ object BackupJsonCodec {
                     department = it.department,
                     ruleAction = it.ruleAction,
                     isResolved = it.isResolved,
-                    resolvedAt = it.resolvedAt
+                    resolvedAt = it.resolvedAt,
+                    priority = it.priority.ifBlank { RegistryBusinessRules.inferConflictPriority(it.id) },
+                    originalOwnerStatus = it.originalOwnerStatus.ifBlank { RegistryBusinessRules.inferOriginalOwnerStatus(it.id) }
                 )
             }
         )

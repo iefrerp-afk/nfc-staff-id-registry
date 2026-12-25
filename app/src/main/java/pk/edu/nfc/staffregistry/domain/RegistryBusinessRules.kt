@@ -1,16 +1,22 @@
 package pk.edu.nfc.staffregistry.domain
 
 import pk.edu.nfc.staffregistry.data.RegistryConstants
+import pk.edu.nfc.staffregistry.data.local.BlockedConflictEntity
 import pk.edu.nfc.staffregistry.data.local.HistoricalIdEntity
 import pk.edu.nfc.staffregistry.data.local.NewEnrollmentEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 
+data class UnrevokedAdminAlert(
+    val personalNo: Int,
+    val name: String,
+    val adminMachines: String,
+    val employmentStatus: String,
+    val isFormerOverwrittenOwner: Boolean,
+    val guidance: String
+)
+
 object RegistryBusinessRules {
 
-    /**
-     * Rule 1: Sequential ID Protection (Never Reuse 1..524).
-     * Next Available New Staff ID = max(524, highest personalNo in filled new_enrollments, highest personalNo in staff_master) + 1.
-     */
     fun computeNextAvailableId(
         staffMaster: List<StaffMasterEntity>,
         newEnrollments: List<NewEnrollmentEntity>
@@ -26,9 +32,6 @@ object RegistryBusinessRules {
         return personalNo <= RegistryConstants.MAX_LEGACY_ID
     }
 
-    /**
-     * Rule 3: Machine Display Name Helper (<=22 chars), with optional department tag for disambiguation.
-     */
     fun deriveMachineDisplayName(fullName: String): String {
         return fullName.trim().take(RegistryConstants.MACHINE_LABEL_MAX_CHARS)
     }
@@ -41,10 +44,6 @@ object RegistryBusinessRules {
         return (cleanName.take(maxBase).trimEnd() + suffix).take(RegistryConstants.MACHINE_LABEL_MAX_CHARS)
     }
 
-    /**
-     * Rule 4: Automatic Sync Status Recomputation on StaffMasterEntity.
-     * Preserves "Fix Overwrite on AF4C" and "Verify Owner" unless clearSpecialStatus is true.
-     */
     fun recomputeMachineSyncStatus(
         onAf4c: String,
         onCkpg: String,
@@ -77,9 +76,98 @@ object RegistryBusinessRules {
         }
     }
 
+    fun inferConflictPriority(conflictId: Int): String = when (conflictId) {
+        in RegistryConstants.P1_URGENT_OVERWRITE_IDS -> RegistryConstants.PRIORITY_P1
+        in RegistryConstants.FORMER_OWNER_LEFT_IDS -> RegistryConstants.PRIORITY_P2_LEFT
+        in RegistryConstants.P2_VERIFY_IDS -> RegistryConstants.PRIORITY_P2_VERIFY
+        else -> RegistryConstants.PRIORITY_P3
+    }
+
+    fun inferOriginalOwnerStatus(conflictId: Int): String = when (conflictId) {
+        in RegistryConstants.P1_URGENT_OVERWRITE_IDS -> "Active (Both Staff Active)"
+        in RegistryConstants.FORMER_OWNER_LEFT_IDS -> "Left (Former Owner)"
+        in RegistryConstants.P2_VERIFY_IDS -> "Verify (Former vs New)"
+        else -> "Vacated / Duplicate Low Slot"
+    }
+
+    fun prioritySortRank(priority: String): Int = when {
+        priority.startsWith("P1") -> 1
+        priority.startsWith("P2 — Former") -> 2
+        priority.startsWith("P2") -> 3
+        else -> 4
+    }
+
     /**
-     * Syncs a HistoricalIdEntity's machine name markers and registryStatus to stay consistent
-     * with StaffMasterEntity terminal toggles.
+     * Detects any departed staff member (e.g. ID 316 Mr. Fiaz Waheed, ID 18 Ammar Rafiq)
+     * who still holds an unrevoked biometric terminal Admin privilege.
+     */
+    fun findUnrevokedDepartedAdmins(
+        staffMaster: List<StaffMasterEntity>,
+        historicalIds: List<HistoricalIdEntity>,
+        blockedConflicts: List<BlockedConflictEntity>
+    ): List<UnrevokedAdminAlert> {
+        val alerts = mutableListOf<UnrevokedAdminAlert>()
+        val histById = historicalIds.associateBy { it.personalNo }
+        val conflictById = blockedConflicts.associateBy { it.id }
+        val seenIds = mutableSetOf<Int>()
+
+        // 1. Departed staff inside staff_master (e.g. ID 316)
+        staffMaster.forEach { s ->
+            if (RegistryConstants.isDepartedEmploymentStatus(s.employmentStatus) && !s.adminRevoked) {
+                val role = histById[s.personalNo]?.adminRole?.takeIf { it.isNotBlank() && it != "User" }
+                    ?: RegistryConstants.NOTABLE_ADMINS[s.personalNo]?.roleLabel
+                if (role != null) {
+                    seenIds.add(s.personalNo)
+                    alerts.add(
+                        UnrevokedAdminAlert(
+                            personalNo = s.personalNo,
+                            name = s.staffName,
+                            adminMachines = role,
+                            employmentStatus = s.employmentStatus,
+                            isFormerOverwrittenOwner = false,
+                            guidance = RegistryConstants.NOTABLE_ADMINS[s.personalNo]?.reviewWarning
+                                ?: "Revoke Admin on $role, wipe FP/Face/PIN on all 3 terminals, and rotate device Comm Key."
+                        )
+                    )
+                }
+            }
+        }
+
+        // 2. Former owners in historical ledger / conflicts who still hold Admin (e.g. ID 18 Ammar Rafiq on CKPG)
+        historicalIds.forEach { h ->
+            if (h.personalNo in seenIds) return@forEach
+            val role = h.adminRole.takeIf { it.isNotBlank() && it != "User" } ?: return@forEach
+            val isDeparted = RegistryConstants.isDepartedEmploymentStatus(h.employmentStatus)
+            val conflictResolved = conflictById[h.personalNo]?.isResolved == true
+            if (isDeparted && !conflictResolved) {
+                seenIds.add(h.personalNo)
+                alerts.add(
+                    UnrevokedAdminAlert(
+                        personalNo = h.personalNo,
+                        name = h.recommendedCleanName,
+                        adminMachines = role,
+                        employmentStatus = h.employmentStatus,
+                        isFormerOverwrittenOwner = h.personalNo in RegistryConstants.FORMER_OWNER_LEFT_IDS,
+                        guidance = RegistryConstants.NOTABLE_ADMINS[h.personalNo]?.reviewWarning
+                            ?: h.guidance
+                    )
+                )
+            }
+        }
+
+        return alerts.sortedBy { it.personalNo }
+    }
+
+    fun isOffboardingIncomplete(staff: StaffMasterEntity, adminRole: String?): Boolean {
+        if (!RegistryConstants.isDepartedEmploymentStatus(staff.employmentStatus)) return false
+        val allWiped = staff.biometricsWipedAf4c && staff.biometricsWipedCkpg && staff.biometricsWipedJym
+        val needsAdminRevoke = !adminRole.isNullOrBlank() && adminRole != "User"
+        return !allWiped || (needsAdminRevoke && !staff.adminRevoked)
+    }
+
+    /**
+     * Syncs a HistoricalIdEntity's machine name markers, employmentStatus, exitDate, and registryStatus
+     * to stay consistent whenever StaffMasterEntity changes.
      */
     fun syncHistoricalWithMaster(
         existing: HistoricalIdEntity?,
@@ -94,7 +182,17 @@ object RegistryBusinessRules {
             }
         }
 
-        val resolvedStatus = when {
+        val isDeparted = RegistryConstants.isDepartedEmploymentStatus(master.employmentStatus)
+
+        val resolvedHistEmpStatus = when {
+            isDeparted -> "Left / Inactive"
+            master.machineSyncStatus == RegistryConstants.SYNC_FIX_OVERWRITE -> "Active (ID Overwritten)"
+            master.machineSyncStatus == RegistryConstants.SYNC_VERIFY_OWNER -> "Verify (Former vs New)"
+            else -> RegistryConstants.EMP_ACTIVE
+        }
+
+        val resolvedRegistryStatus = when {
+            isDeparted -> "Inactive / Former — Do Not Reuse"
             existing != null && (existing.registryStatus.startsWith("OVERWRITTEN") || existing.registryStatus.startsWith("DUPLICATE")) -> {
                 if (master.machineSyncStatus == RegistryConstants.SYNC_ALL_3) {
                     "Official Active (Synced All 3)"
@@ -115,8 +213,9 @@ object RegistryBusinessRules {
             if (master.onJym != "Yes") add("JYM")
         }
         val updatedGuidance = when {
+            isDeparted -> "Departed (${master.employmentStatus}${if (master.exitDate.isNotBlank()) " on ${master.exitDate}" else ""}). Wipe FP/Face/PIN on all 3 machines; lock ID ${master.personalNo} forever (assign 525+ for new hires)."
             missingList.isNotEmpty() -> "Create & enroll ID ${master.personalNo} (${master.staffName}) on: ${missingList.joinToString(", ")}"
-            existing != null && existing.guidance.isNotBlank() && resolvedStatus == existing.registryStatus -> existing.guidance
+            existing != null && existing.guidance.isNotBlank() && resolvedRegistryStatus == existing.registryStatus -> existing.guidance
             else -> "Keep ID synced across all 3 machines"
         }
 
@@ -125,14 +224,16 @@ object RegistryBusinessRules {
             recommendedCleanName = master.staffName,
             department = master.department,
             designation = master.designation,
-            registryStatus = resolvedStatus,
+            registryStatus = resolvedRegistryStatus,
             af4cName = updatedMachineName(master.onAf4c, existing?.af4cName),
             ckpgName = updatedMachineName(master.onCkpg, existing?.ckpgName),
             jymName = updatedMachineName(master.onJym, existing?.jymName),
             octNovPdfName = existing?.octNovPdfName ?: "",
             octNovDays = existing?.octNovDays ?: 0,
             adminRole = existing?.adminRole ?: (RegistryConstants.NOTABLE_ADMINS[master.personalNo]?.roleLabel ?: "User"),
-            guidance = updatedGuidance
+            guidance = updatedGuidance,
+            employmentStatus = resolvedHistEmpStatus,
+            exitDate = master.exitDate
         )
     }
 
@@ -148,11 +249,12 @@ object RegistryBusinessRules {
             appendLine("Machine Label (<=22): $label")
             appendLine("Designation: ${staff.designation}")
             appendLine("Department: ${staff.department}")
+            appendLine("Employment Status: ${staff.employmentStatus}" + if (staff.exitDate.isNotBlank()) " (Exit: ${staff.exitDate})" else "")
             appendLine("Tier: ${staff.rosterTier}")
             appendLine("Terminals: AF4C=${staff.onAf4c} | CKPG=${staff.onCkpg} | JYM=${staff.onJym}")
             appendLine("Sync Status: ${staff.machineSyncStatus}")
             if (!adminRole.isNullOrBlank() && adminRole != "User") {
-                appendLine("Admin Role: $adminRole")
+                appendLine("Admin Role: $adminRole" + if (staff.adminRevoked) " (Revoked)" else "")
             }
             if (staff.notes.isNotBlank()) {
                 appendLine("Notes: ${staff.notes}")
