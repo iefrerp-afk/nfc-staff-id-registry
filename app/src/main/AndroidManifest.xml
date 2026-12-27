@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Strictly 100% offline: android.permission.INTERNET intentionally NOT declared -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:name=".StaffRegistryApplication"
         android:allowBackup="false"
