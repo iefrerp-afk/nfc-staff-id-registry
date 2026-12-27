@@ -29,6 +29,7 @@ import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 import pk.edu.nfc.staffregistry.data.prefs.ThemeMode
 import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
 import pk.edu.nfc.staffregistry.domain.UnrevokedAdminAlert
+import pk.edu.nfc.staffregistry.sync.RemoteStaffItem
 
 data class DepartmentStat(
     val department: String,
@@ -303,6 +304,13 @@ class RegistryViewModel(application: Application) : AndroidViewModel(application
             repo.setConflictResolved(conflictId, resolved)
             _statusMessage.value = if (resolved) "Marked ID $conflictId resolved" else "Reopened conflict ID $conflictId"
         }
+    }
+
+    // 1-Way Web Portal -> Room DB Sync
+    suspend fun mergeRemoteStaffFromPortal(remoteItems: List<RemoteStaffItem>): Pair<Int, Int> {
+        val (updated, inserted) = repo.mergeRemoteStaffFromPortal(remoteItems)
+        _statusMessage.value = "Web sync complete: $updated updated, $inserted new staff"
+        return updated to inserted
     }
 
     // Non-destructive v2.2 Seed Sync + Full Reset

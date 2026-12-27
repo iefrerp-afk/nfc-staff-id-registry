@@ -11,8 +11,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.History
@@ -23,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -35,10 +38,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,6 +57,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import pk.edu.nfc.staffregistry.data.RegistryConstants
+import pk.edu.nfc.staffregistry.sync.LivePortalScreen
+import pk.edu.nfc.staffregistry.sync.PortalSyncClient
+import pk.edu.nfc.staffregistry.sync.PortalSyncDialog
+import pk.edu.nfc.staffregistry.sync.PortalSyncPrefs
+import pk.edu.nfc.staffregistry.sync.syncWebStaffIntoRoom
 import pk.edu.nfc.staffregistry.ui.screens.AlertsToolsScreen
 import pk.edu.nfc.staffregistry.ui.screens.DashboardScreen
 import pk.edu.nfc.staffregistry.ui.screens.EnrollScreen
@@ -74,6 +85,7 @@ enum class BottomNavTab(
 }
 
 private const val ROUTE_STAFF_DETAIL = "staff_detail/{personalNo}"
+private const val ROUTE_LIVE_PORTAL = "live_portal"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,6 +93,11 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    val context = LocalContext.current
+    val syncPrefs = remember(context) { PortalSyncPrefs(context.applicationContext) }
+    val syncClient = remember(syncPrefs) { PortalSyncClient(syncPrefs) }
+    var showSyncDialog by remember { mutableStateOf(false) }
 
     val isSeeding by vm.isSeeding.collectAsStateWithLifecycle()
     val kpis by vm.dashboardKpis.collectAsStateWithLifecycle()
@@ -118,8 +135,15 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
         }
     }
 
+    fun openLivePortal() {
+        navController.navigate(ROUTE_LIVE_PORTAL) {
+            launchSingleTop = true
+        }
+    }
+
     val activeTab = BottomNavTab.entries.firstOrNull { it.route == currentRoute }
-    val showBottomBar = activeTab != null
+    val isLivePortal = currentRoute == ROUTE_LIVE_PORTAL
+    val showBottomBar = activeTab != null || isLivePortal
 
     if (isSeeding) {
         Box(
@@ -141,6 +165,18 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
         return
     }
 
+    if (showSyncDialog) {
+        PortalSyncDialog(
+            prefs = syncPrefs,
+            onDismiss = { showSyncDialog = false },
+            onRunSync = {
+                syncWebStaffIntoRoom(syncClient, syncPrefs) { items ->
+                    vm.mergeRemoteStaffFromPortal(items)
+                }
+            }
+        )
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -152,6 +188,15 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
                     ),
+                    navigationIcon = {
+                        IconButton(onClick = { showSyncDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.Sync,
+                                contentDescription = "Sync From Web Portal",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
                     title = {
                         Text(
                             text = activeTab.topBarTitle,
@@ -160,6 +205,15 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    },
+                    actions = {
+                        IconButton(onClick = { openLivePortal() }) {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = "Open Live Attendance Portal",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 )
             }
@@ -305,6 +359,19 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                             navigateToTab(BottomNavTab.ALERTS)
                         },
                         onFeedback = { vm.showMessage(it) }
+                    )
+                }
+            }
+
+            composable(ROUTE_LIVE_PORTAL) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                ) {
+                    LivePortalScreen(
+                        portalUrl = syncPrefs.baseUrl,
+                        onOpenOfflineRegistry = { navigateToTab(BottomNavTab.STAFF) }
                     )
                 }
             }

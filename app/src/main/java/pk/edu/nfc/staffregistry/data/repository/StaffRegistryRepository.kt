@@ -18,6 +18,7 @@ import pk.edu.nfc.staffregistry.data.prefs.AppPreferences
 import pk.edu.nfc.staffregistry.data.prefs.ThemeMode
 import pk.edu.nfc.staffregistry.data.seed.SeedLoader
 import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
+import pk.edu.nfc.staffregistry.sync.RemoteStaffItem
 
 data class SeedSyncSummary(
     val updatedStaff: Int,
@@ -501,6 +502,65 @@ class StaffRegistryRepository(
             }
         }
         added to updated
+    }
+
+
+    /**
+     * 1-Way Web Portal -> Room DB sync.
+     * Updates HR fields (name, designation, department, employmentStatus, exitDate, notes)
+     * while preserving local biometric enrollment flags (AF4C/CKPG/JYM), rosterTier,
+     * and offboarding wipe checklists on existing records.
+     */
+    suspend fun mergeRemoteStaffFromPortal(remoteItems: List<RemoteStaffItem>): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        var updated = 0
+        var inserted = 0
+        val now = System.currentTimeMillis()
+
+        db.withTransaction {
+            var nextSr = staffDao.maxSrNo() + 1
+            for (r in remoteItems) {
+                val pin = r.personalNo.trim().toIntOrNull() ?: continue
+                val existing = staffDao.getById(pin)
+                val cleanStatus = r.employmentStatus.trim().ifBlank { RegistryConstants.EMP_ACTIVE }
+                val cleanDept = r.department.trim().ifBlank { existing?.department ?: "Other / Verify" }
+
+                val entity = if (existing != null) {
+                    existing.copy(
+                        staffName = r.staffName.trim().ifBlank { existing.staffName },
+                        designation = r.designation.trim(),
+                        department = cleanDept,
+                        employmentStatus = cleanStatus,
+                        exitDate = r.exitDate.trim(),
+                        notes = r.notes.trim().ifBlank { existing.notes },
+                        updatedAt = now
+                    )
+                } else {
+                    StaffMasterEntity(
+                        personalNo = pin,
+                        srNo = nextSr++,
+                        staffName = r.staffName.trim(),
+                        designation = r.designation.trim(),
+                        department = cleanDept,
+                        rosterTier = "Official Master",
+                        onAf4c = "No",
+                        onCkpg = "No",
+                        onJym = "No",
+                        machineSyncStatus = RegistryConstants.SYNC_MISSING,
+                        notes = r.notes.trim(),
+                        updatedAt = now,
+                        employmentStatus = cleanStatus,
+                        exitDate = r.exitDate.trim()
+                    )
+                }
+
+                staffDao.upsert(entity)
+                val existingHist = histDao.getById(pin)
+                histDao.upsert(RegistryBusinessRules.syncHistoricalWithMaster(existingHist, entity))
+
+                if (existing != null) updated++ else inserted++
+            }
+        }
+        updated to inserted
     }
 
     suspend fun snapshotAll() = withContext(Dispatchers.IO) {
