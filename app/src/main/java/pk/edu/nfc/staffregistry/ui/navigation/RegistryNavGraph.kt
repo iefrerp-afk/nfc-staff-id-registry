@@ -98,6 +98,7 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
     val syncPrefs = remember(context) { PortalSyncPrefs(context.applicationContext) }
     val syncClient = remember(syncPrefs) { PortalSyncClient(syncPrefs) }
     var showSyncDialog by remember { mutableStateOf(false) }
+    var portalTargetUrl by remember { mutableStateOf(syncPrefs.baseUrl) }
 
     val isSeeding by vm.isSeeding.collectAsStateWithLifecycle()
     val kpis by vm.dashboardKpis.collectAsStateWithLifecycle()
@@ -135,7 +136,8 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
         }
     }
 
-    fun openLivePortal() {
+    fun openLivePortal(targetUrl: String = syncPrefs.baseUrl) {
+        portalTargetUrl = targetUrl
         navController.navigate(ROUTE_LIVE_PORTAL) {
             launchSingleTop = true
         }
@@ -269,6 +271,8 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
             composable(BottomNavTab.DASHBOARD.route) {
                 DashboardScreen(
                     kpis = kpis,
+                    staffMaster = staffMaster,
+                    onStaffClick = { pno -> navController.navigate("staff_detail/$pno") },
                     onQuickCheckNameOrId = {
                         vm.setEnrollSubTab(1)
                         navigateToTab(BottomNavTab.ENROLL)
@@ -358,7 +362,13 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                             vm.setAlertsSubTab(0)
                             navigateToTab(BottomNavTab.ALERTS)
                         },
-                        onFeedback = { vm.showMessage(it) }
+                        onFeedback = { vm.showMessage(it) },
+                        syncClient = syncClient,
+                        syncPrefs = syncPrefs,
+                        onOpenSyncSettings = { showSyncDialog = true },
+                        onOpenWebCalendar = { personalNo ->
+                            openLivePortal("${syncPrefs.baseUrl}/staff/$personalNo/")
+                        }
                     )
                 }
             }
@@ -370,7 +380,8 @@ fun RegistryAppScaffold(vm: RegistryViewModel) {
                         .statusBarsPadding()
                 ) {
                     LivePortalScreen(
-                        portalUrl = syncPrefs.baseUrl,
+                        portalUrl = portalTargetUrl,
+                        homeUrl = syncPrefs.baseUrl,
                         onOpenOfflineRegistry = { navigateToTab(BottomNavTab.STAFF) }
                     )
                 }

@@ -262,4 +262,78 @@ object RegistryBusinessRules {
             }
         }.trim()
     }
+
+    private val REGEX_ASSOC_PROF = Regex("""\bassoc(?:iate|\.)?\s*prof""")
+    private val REGEX_ASST_PROF = Regex("""\b(?:assistant|asistant|assitant|asstt\.?|asst\.?)\s*prof""")
+    private val REGEX_ASST_LECT = Regex("""\b(?:assistant|asistant|assitant|asstt\.?|asst\.?)\s*lect""")
+    private val REGEX_ASST_MGR = Regex("""\b(?:assistant|asistant|assitant|asstt\.?|asst\.?)\s*manager""")
+
+    /**
+     * Numeric seniority rank (lower = more senior).
+     * Mirrors NFC Web Portal & Desktop Manager v5.1 hierarchy, handling spelling
+     * variations such as "Asistant Professor", "Asstt. Prof.", and "Assoc. Prof.".
+     */
+    fun getDesignationRank(designation: String): Int {
+        val d = designation.trim().lowercase().replace(Regex("""\s+"""), " ")
+        if (d.isEmpty()) return 95
+
+        if (listOf("director", "principal", "vice chancellor", "vc", "dean", "registrar").any { it in d }) {
+            if ("ps to" in d || "pa to" in d || "p.a." in d) return 28
+            if ("attendant" in d || "peon" in d) return 80
+            return 5
+        }
+
+        if (REGEX_ASSOC_PROF.containsMatchIn(d)) return 12
+        if (REGEX_ASST_PROF.containsMatchIn(d)) return 15
+        if ("professor" in d || d == "prof" || d.startsWith("prof.")) return 10
+        if (REGEX_ASST_LECT.containsMatchIn(d)) return 22
+        if ("lecturer" in d) return 20
+        if ("sr.instructor" in d || "sr. instructor" in d || "senior instructor" in d) return 23
+        if ("instructor" in d) return 24
+        if ("lab. engineer" in d || "lab engineer" in d) return 25
+        if ("lab. demonstrator" in d || "lab demonstrator" in d || "lab.demonstrator" in d) return 26
+
+        if ("deputy manager" in d || "dy. manager" in d || "dy manager" in d) return 16
+        if (REGEX_ASST_MGR.containsMatchIn(d)) return 18
+        if ("manager" in d) return 14
+        if ("librarian" in d) return 18
+        if ("warden" in d) return 19
+
+        if ("superintendent" in d) return 30
+        if ("ps to" in d || "pa to" in d || "p.a. to" in d) return 32
+        if ("lab. supervisor" in d || "lab supervisor" in d) return 35
+        if ("supervisor" in d) return 36
+        if ("network operator" in d) return 38
+        if ("sr. computer operator" in d || "senior computer operator" in d) return 40
+        if ("computer operator" in d) return 42
+        if ("khateeb" in d && "naib" !in d) return 44
+        if ("naib khateeb" in d) return 46
+
+        if ("sr. assistant" in d || "senior assistant" in d) return 48
+        if ("sr. lab" in d || "senior lab" in d) return 50
+        if ("jr. lab" in d || "junior lab" in d) return 58
+        if ("lab. assistant" in d || "lab assistant" in d || "lab.assistant" in d || "lab. asstt" in d) return 54
+        if ("jr. assistant" in d || "jr.assistant" in d || "junior assistant" in d) return 56
+        if ("office assistant" in d || "clerk/assistant" in d || d.startsWith("assistant")) return 52
+        if ("jr.clerk" in d || "jr. clerk" in d || "junior clerk" in d) return 62
+        if ("clerk" in d || "typist" in d) return 60
+
+        if ("telephone technician" in d || "technician" in d) return 64
+        if ("electrician" in d && "helper" !in d) return 66
+        if ("plumber" in d && "helper" !in d) return 68
+        if ("welder" in d || "carpenter" in d) return 68
+        if ("sr. driver" in d || "senior driver" in d) return 70
+        if ("driver" in d) return 72
+
+        if ("lab. attendant" in d || "lab attendant" in d) return 76
+        if ("attendant" in d || "peon" in d) return 78
+        if ("cook" in d) return 80
+        if ("helper" in d) return 82
+        if ("mali" in d) return 84
+        if ("sweeper" in d || "sweepress" in d) return 86
+
+        if ("other active" in d || "oct-nov" in d || "verify" in d) return 92
+        return 88
+    }
+
 }

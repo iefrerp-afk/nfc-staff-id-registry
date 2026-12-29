@@ -66,6 +66,9 @@ import pk.edu.nfc.staffregistry.data.local.BlockedConflictEntity
 import pk.edu.nfc.staffregistry.data.local.HistoricalIdEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
 import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
+import pk.edu.nfc.staffregistry.sync.AttendanceCalendarCard
+import pk.edu.nfc.staffregistry.sync.PortalSyncClient
+import pk.edu.nfc.staffregistry.sync.PortalSyncPrefs
 import pk.edu.nfc.staffregistry.ui.components.AdminShieldBadge
 import pk.edu.nfc.staffregistry.ui.components.DropdownSelectorField
 import pk.edu.nfc.staffregistry.ui.components.PersonalIdBadge
@@ -94,7 +97,11 @@ fun StaffDetailScreen(
     onToggleMachine: (Int, String, Boolean) -> Unit,
     onOpenInHistorical: (Int) -> Unit,
     onOpenConflictsTab: () -> Unit,
-    onFeedback: (String) -> Unit
+    onFeedback: (String) -> Unit,
+    syncClient: PortalSyncClient? = null,
+    syncPrefs: PortalSyncPrefs? = null,
+    onOpenSyncSettings: () -> Unit = {},
+    onOpenWebCalendar: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     if (staff == null) {
@@ -339,6 +346,17 @@ fun StaffDetailScreen(
                         }
                     }
                 }
+            }
+
+            // 1b. Native Live Attendance Calendar (Mon–Sun Grid, same as Desktop v5.1)
+            if (syncClient != null && syncPrefs != null) {
+                AttendanceCalendarCard(
+                    personalNo = staff.personalNo,
+                    syncClient = syncClient,
+                    syncPrefs = syncPrefs,
+                    onOpenSyncSettings = onOpenSyncSettings,
+                    onOpenWebCalendar = onOpenWebCalendar
+                )
             }
 
             // 2. Interactive 3-Machine Biometric Offboarding Checklist (Shown for Departed Staff)

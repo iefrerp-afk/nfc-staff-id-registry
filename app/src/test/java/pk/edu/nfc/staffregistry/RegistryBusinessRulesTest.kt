@@ -89,4 +89,20 @@ class RegistryBusinessRulesTest {
         assertTrue(disambiguated.length <= 22)
         assertTrue(disambiguated.contains("(SC)"))
     }
+
+    @Test
+    fun designationRankHandlesTyposAndHierarchy() {
+        val prof = RegistryBusinessRules.getDesignationRank("Professor")
+        val assoc = RegistryBusinessRules.getDesignationRank("Associate Prof.")
+        val asst = RegistryBusinessRules.getDesignationRank("Assistant Professor")
+        val typo = RegistryBusinessRules.getDesignationRank("Asistant Professor")
+        val abbr = RegistryBusinessRules.getDesignationRank("Asstt.Prof.")
+        val lect = RegistryBusinessRules.getDesignationRank("Lecturer")
+
+        assertTrue(prof < assoc)
+        assertTrue(assoc < asst)
+        assertEquals(asst, typo)
+        assertEquals(asst, abbr)
+        assertTrue(asst < lect)
+    }
 }

@@ -56,6 +56,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pk.edu.nfc.staffregistry.data.RegistryConstants
+import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
+import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
+import pk.edu.nfc.staffregistry.ui.components.PersonalIdBadge
+import pk.edu.nfc.staffregistry.ui.components.RegistrySearchBar
+import pk.edu.nfc.staffregistry.ui.components.StatusChipBadge
+import pk.edu.nfc.staffregistry.ui.components.employmentStatusColor
 import pk.edu.nfc.staffregistry.ui.components.DepartmentBarChartCard
 import pk.edu.nfc.staffregistry.ui.theme.PrimaryNavy
 import pk.edu.nfc.staffregistry.ui.theme.PrimaryNavyDeep
@@ -69,6 +75,8 @@ import pk.edu.nfc.staffregistry.ui.viewmodel.DashboardKpis
 @Composable
 fun DashboardScreen(
     kpis: DashboardKpis,
+    staffMaster: List<StaffMasterEntity> = emptyList(),
+    onStaffClick: (Int) -> Unit = {},
     onQuickCheckNameOrId: () -> Unit,
     onQuickEnrollNew: () -> Unit,
     onQuickFixMissing: () -> Unit,
@@ -79,6 +87,32 @@ fun DashboardScreen(
     onDepartmentClick: (department: String, includeLeft: Boolean) -> Unit
 ) {
     var sopExpanded by remember { mutableStateOf(false) }
+    var quickSearch by remember { mutableStateOf("") }
+
+    val quickSearchResults = remember(staffMaster, quickSearch) {
+        val q = quickSearch.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            staffMaster
+                .filter { s ->
+                    s.personalNo.toString().contains(q) ||
+                        s.staffName.lowercase().contains(q) ||
+                        s.designation.lowercase().contains(q) ||
+                        s.department.lowercase().contains(q) ||
+                        s.notes.lowercase().contains(q)
+                }
+                .sortedWith(
+                    compareBy<StaffMasterEntity> {
+                        if (it.personalNo.toString() == q) 0 else 1
+                    }.thenBy {
+                        if (it.employmentStatus == RegistryConstants.EMP_ACTIVE) 0 else 1
+                    }.thenBy {
+                        RegistryBusinessRules.getDesignationRank(it.designation)
+                    }.thenBy { it.personalNo }
+                )
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -128,7 +162,7 @@ fun DashboardScreen(
                                 ) {
                                     Icon(Icons.Default.VerifiedUser, null, tint = Color(0xFF86EFAC), modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Offline Only", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    Text("Offline + Sync", style = MaterialTheme.typography.labelSmall, color = Color.White)
                                 }
                             }
                         }
@@ -137,6 +171,115 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.88f)
                         )
+                    }
+                }
+            }
+        }
+
+        // 1b. Instant Staff Search Bar on Dashboard (Name, ID, Designation, Dept -> Tap for Calendar & Profile)
+        item(key = "dashboard_staff_search") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RegistrySearchBar(
+                    query = quickSearch,
+                    onQueryChange = { quickSearch = it },
+                    placeholder = "Search staff by name, ID, designation, dept..."
+                )
+
+                if (quickSearch.trim().isNotEmpty()) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Matching Staff (${quickSearchResults.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryNavy
+                                )
+                                Text(
+                                    text = "Tap for Calendar & Details",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (quickSearchResults.isEmpty()) {
+                                Text(
+                                    text = "No matching staff found in Staff Master.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                quickSearchResults.take(8).forEach { s ->
+                                    Surface(
+                                        onClick = { onStaffClick(s.personalNo) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            PersonalIdBadge(
+                                                personalNo = s.personalNo,
+                                                accentColor = if (RegistryConstants.isDepartedEmploymentStatus(s.employmentStatus)) StatusCriticalRed else PrimaryNavy
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = s.staffName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${s.designation.ifBlank { "Staff" }} • ${s.department}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (s.employmentStatus != RegistryConstants.EMP_ACTIVE) {
+                                                StatusChipBadge(
+                                                    text = s.employmentStatus,
+                                                    color = employmentStatusColor(s.employmentStatus)
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                contentDescription = "Open",
+                                                tint = PrimaryNavy,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (quickSearchResults.size > 8) {
+                                    Text(
+                                        text = "+${quickSearchResults.size - 8} more matches — narrow your search or open the Staff tab.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

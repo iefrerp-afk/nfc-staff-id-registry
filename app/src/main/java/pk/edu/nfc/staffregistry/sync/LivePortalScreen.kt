@@ -17,13 +17,13 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -31,16 +31,27 @@ import androidx.compose.ui.viewinterop.AndroidView
 @Composable
 fun LivePortalScreen(
     portalUrl: String = "https://nfciefrfsd.pythonanywhere.com/",
+    homeUrl: String = "https://nfciefrfsd.pythonanywhere.com/",
     onOpenOfflineRegistry: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedTarget by remember { mutableStateOf(portalUrl) }
     var isLoading by remember { mutableStateOf(true) }
     var progress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var isOfflineError by remember { mutableStateOf(false) }
 
-    val portalHost = remember(portalUrl) { Uri.parse(portalUrl).host.orEmpty() }
+    val portalHost = remember(homeUrl) { Uri.parse(homeUrl).host.orEmpty() }
+
+    LaunchedEffect(portalUrl, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (portalUrl != lastLoadedTarget) {
+            lastLoadedTarget = portalUrl
+            isOfflineError = false
+            isLoading = true
+            wv.loadUrl(portalUrl)
+        }
+    }
 
     BackHandler(enabled = canGoBack) {
         webViewRef?.goBack()
@@ -52,18 +63,27 @@ fun LivePortalScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Live Attendance Portal",
-                    style = MaterialTheme.typography.titleSmall
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canGoBack) {
+                        IconButton(onClick = { webViewRef?.goBack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                    Text(
+                        text = "Live Attendance Portal",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(start = if (canGoBack) 0.dp else 8.dp)
+                    )
+                }
                 Row {
                     IconButton(onClick = {
                         isOfflineError = false
-                        webViewRef?.loadUrl(portalUrl)
+                        lastLoadedTarget = homeUrl
+                        webViewRef?.loadUrl(homeUrl)
                     }) {
                         Icon(Icons.Default.Home, contentDescription = "Portal Home")
                     }
@@ -115,7 +135,6 @@ fun LivePortalScreen(
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val reqHost = request?.url?.host.orEmpty()
-                                // Keep all portal navigation inside the WebView
                                 return reqHost != portalHost
                             }
 
@@ -143,7 +162,6 @@ fun LivePortalScreen(
                             }
                         }
 
-                        // Authenticated Excel Export download handler (passes Django session cookie!)
                         setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                             try {
                                 val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
@@ -170,13 +188,13 @@ fun LivePortalScreen(
                             }
                         }
 
+                        lastLoadedTarget = portalUrl
                         loadUrl(portalUrl)
                         webViewRef = this
                     }
                 }
             )
 
-            // Clean offline fallback overlay when campus/mobile internet is off
             if (isOfflineError) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),

@@ -44,6 +44,7 @@ import kotlinx.coroutines.delay
 import pk.edu.nfc.staffregistry.data.RegistryConstants
 import pk.edu.nfc.staffregistry.data.local.HistoricalIdEntity
 import pk.edu.nfc.staffregistry.data.local.StaffMasterEntity
+import pk.edu.nfc.staffregistry.domain.RegistryBusinessRules
 import pk.edu.nfc.staffregistry.ui.components.DropdownSelectorField
 import pk.edu.nfc.staffregistry.ui.components.PersonalIdBadge
 import pk.edu.nfc.staffregistry.ui.components.RegistrySearchBar
@@ -55,10 +56,11 @@ import pk.edu.nfc.staffregistry.ui.theme.StatusCriticalRed
 import pk.edu.nfc.staffregistry.ui.theme.StatusFutureBlue
 
 private enum class StaffSortOption(val label: String) {
+    SENIORITY("Seniority"),
+    DEPT_SENIORITY("Dept + Seniority"),
     ID_ASC("ID Asc"),
     ID_DESC("ID Desc"),
-    NAME_AZ("Name A–Z"),
-    DEPT("Department")
+    NAME_AZ("Name A–Z")
 }
 
 private val STAFF_FILTER_CHIPS = listOf(
@@ -85,7 +87,7 @@ fun StaffListScreen(
 ) {
     var rawQuery by remember { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
-    var sortOption by remember { mutableStateOf(StaffSortOption.ID_ASC) }
+    var sortOption by remember { mutableStateOf(StaffSortOption.SENIORITY) }
     var sortMenuOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(rawQuery) {
@@ -146,10 +148,18 @@ fun StaffListScreen(
             empOk && chipOk && deptOk && queryOk
         }
         when (sortOption) {
+            StaffSortOption.SENIORITY -> matching.sortedWith(
+                compareBy<StaffMasterEntity> { RegistryBusinessRules.getDesignationRank(it.designation) }
+                    .thenBy { it.personalNo }
+            )
+            StaffSortOption.DEPT_SENIORITY -> matching.sortedWith(
+                compareBy<StaffMasterEntity> { it.department.lowercase() }
+                    .thenBy { RegistryBusinessRules.getDesignationRank(it.designation) }
+                    .thenBy { it.personalNo }
+            )
             StaffSortOption.ID_ASC -> matching.sortedBy { it.personalNo }
             StaffSortOption.ID_DESC -> matching.sortedByDescending { it.personalNo }
             StaffSortOption.NAME_AZ -> matching.sortedBy { it.staffName.lowercase() }
-            StaffSortOption.DEPT -> matching.sortedWith(compareBy<StaffMasterEntity> { it.department }.thenBy { it.personalNo })
         }
     }
 
